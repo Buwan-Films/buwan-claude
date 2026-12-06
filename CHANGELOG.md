@@ -1,5 +1,11 @@
 # Changelog
 
+## buwan 1.20.1 — 2026-12-06  (/plugin marketplace update buwan-films, /buwan:setup-kit, restart Claude Code)
+**setup-kit builds the engine's Python on 3.10 or newer.**
+- The Buwan MCP server's `mcp` package needs Python 3.10+. The Mac's stock `python3` is 3.9, so on a Mac set up before 1.20 the "Assemble engine (Python)" check failed and the server could not start.
+- `/buwan:setup-kit` now looks for Python 3.13 down to 3.10 (Homebrew included) before the stock one, and says `brew install python@3.12` when none is found.
+- An environment built on an older Python is set aside (`~/.buwan/venv-old-<time>`) and rebuilt. Delete the old folder once the check passes.
+
 ## buwan 1.20.0 — 2026-12-06  (/plugin marketplace update buwan-films, /buwan:setup-kit, restart Claude Code)
 **The SDE is cut by hand, to markers. And a Buwan MCP server.**
 - New `/buwan:markers` and engine command `assemble.js markers`: the SDE shape laid onto the music the editor picked, as named markers. No clips are placed.

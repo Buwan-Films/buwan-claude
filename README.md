@@ -47,7 +47,7 @@ Pipeline pages, one per app — the editor opens theirs before starting: [**Prem
 | **Cuts (on request)** | `/buwan:plot` Story-Lock, then the engine builds the timeline to the music — measured by the proof gate |
 
 ## Editor setup (once per computer)
-Requirements: Claude Code, Node.js 20.19+, Python 3.9+, ffmpeg (Windows `winget install Gyan.FFmpeg`, macOS `brew install ffmpeg`), and read access to this repository. For transcription: whisper.cpp (`brew install whisper-cpp`; `/buwan:setup-kit` installs it and downloads the large-v3-turbo model and the voice detector into `~/.buwan/models`).
+Requirements: Claude Code, Node.js 20.19+, Python 3.10+ (macOS: `brew install python@3.12`; the Mac's own Python is 3.9), ffmpeg (Windows `winget install Gyan.FFmpeg`, macOS `brew install ffmpeg`), and read access to this repository. For transcription: whisper.cpp (`brew install whisper-cpp`; `/buwan:setup-kit` installs it and downloads the large-v3-turbo model and the voice detector into `~/.buwan/models`).
 
 1. Start Claude Code in your Buwan workspace folder (it has `projects/`).
 2. Install:
