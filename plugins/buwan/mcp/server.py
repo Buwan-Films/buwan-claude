@@ -1,6 +1,6 @@
 """Buwan MCP server: the studio's shared tools for every editor's Claude.
 
-  sde_markers      the SDE shape as markers on the music (no clips placed) for Premiere Pro or Final Cut Pro
+  sde_markers      the storyboard and the SDE shape as labels and markers on an empty timeline (no clips placed)
   get_storyboard   a project's Buwan Storyboard export: beats in order, the music picked, what is still open
   get_brand_kit    palette, fonts, logo, looks, audio and timeline specs (one source for every editor)
   log_activity     one line in the shared Edit Log (Notion), so the next editor's Claude knows what happened
@@ -57,18 +57,29 @@ def _plugin() -> dict:
 
 # ---------- SDE markers ----------
 @mcp.tool()
-def sde_markers(project_dir: str, main_track: str, intro_track: str = "", storyboard: str = "", app: str = "") -> dict:
-    """Build the SDE guide: the Buwan SDE shape as named markers on the music the editor picked. Places NO clips;
-    the editor cuts by hand against the markers.
+def sde_markers(project_dir: str, main_track: str = "", intro_track: str = "", storyboard: str = "", app: str = "", shape: str = "",
+                intro_seconds: float = 0, intro_from: float = 0) -> dict:
+    """Storyboard -> a Final Cut Pro project with the music joined and the markers on it. Places NO clips; the editor
+    cuts, grades and finishes by hand.
 
     project_dir: the project folder. Files go to <project_dir>/edit/sde-guide/.
-    main_track: music track 2 (the story through the outro), full path. intro_track: music track 1, optional.
     storyboard: a Buwan Storyboard export (JSON). Empty = the newest one found in the project folder.
-    app: 'premiere' or 'final-cut'. Empty = this editor's app from the plugin settings.
+    main_track / intro_track: full paths of music track 2 (story through the outro) and track 1 (intro). Leave both
+      empty and the tool finds them itself: it looks in <project_dir>/music (also Music, audio, and the folder itself)
+      for files named after the storyboard's two songs.
+    intro_seconds: how long the intro runs. 0 = the storyboard's beats before the switch to track 2.
+    intro_from: where in track 1 the intro starts, in seconds. 0 = the song's own opening.
+    app: 'final-cut' or 'premiere'. Empty = this editor's app from the plugin settings.
+    shape: 'wedding' or 'corporate'. Empty = from the storyboard's shoot type.
 
-    Returns the section markers with timecodes, warnings about how the song fits the shape, and the file to import:
-    Premiere Pro: File > Import > 'SDE Guide.xml'. Final Cut Pro: File > Import > XML > 'SDE Guide.fcpxml'.
-    Read the warnings to the editor before they import. Takes about half a minute on a 5 minute track.
+    What it makes: 'SDE Music.wav' (track 1 cut to the intro length and ended on a downbeat, then track 2, joined into
+    one file; the originals are untouched) and 'SDE Guide.fcpxml'. In Final Cut Pro (File > Import > XML) the project
+    opens with that one music clip as the primary storyline, the markers on it (sections, storyboard beats, cut
+    points), and two rows of switched-off label clips above it. The editor connects footage with Q.
+
+    If 'music' in the result says a song was not found, tell the editor which songs to download (result 'wanted' has
+    the names and Artlist links) and into which folder, then run again. Without music the guide is timed by the
+    storyboard alone, on a gap. Read the warnings to the editor before they import. About half a minute per song.
     """
     import markers
     proj = Path(project_dir).expanduser()
@@ -79,20 +90,45 @@ def sde_markers(project_dir: str, main_track: str, intro_track: str = "", storyb
             return {"error": f"{label} not found: {p}"}
     which = (app or _nle()).lower().replace("_", "-")
     if which == "resolve":
-        return {"error": "SDE markers are written for Premiere Pro and Final Cut Pro only for now. Pass app='premiere' or app='final-cut'."}
+        return {"error": "The SDE guide is written for Final Cut Pro and Premiere Pro only for now. Pass app='final-cut' or app='premiere'."}
     if which not in ("premiere", "final-cut", "both"):
-        which = "premiere"
+        which = "final-cut"
     sb = str(Path(storyboard).expanduser()) if storyboard else markers.find_storyboard(proj)
+    main = str(Path(main_track).expanduser()) if main_track else None
+    intro = str(Path(intro_track).expanduser()) if intro_track else None
+    music_note, wanted = "", {}
     try:
-        plan = markers.run(str(Path(main_track).expanduser()), str(Path(intro_track).expanduser()) if intro_track else None, sb, str(proj / "edit" / "sde-guide"), which)
+        sbd = markers.load_storyboard(sb) if sb else None
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+    if sbd:
+        sm = (sbd["project"].get("music") or {})
+        wanted = {"track_1_intro": sm.get("t1") or {}, "track_2_story": sm.get("t2") or {}}
+    if not main:
+        found = markers.find_music(proj, sbd)
+        main, intro = found["main"], intro or found["intro"]
+        if not main:
+            music_note = f"No music found in {', '.join(found['looked_in']) or str(proj)}. Download the storyboard's songs into {proj / 'music'} and run again; until then the storyboard alone times the guide."
+        elif wanted.get("track_1_intro", {}).get("name") and not intro:
+            music_note = f"Track 2 found ({Path(main).name}) but not track 1 ({wanted['track_1_intro']['name']}). Download it into {proj / 'music'} and run again, or the whole film runs on track 2."
+    if not sb and not main:
+        return {"error": "Nothing to build from. Save the storyboard export (Buwan Storyboard page > Export > JSON) in the project folder with 'storyboard' in its name, or put the music in <project>/music."}
+    try:
+        plan = markers.run(main, intro if main else None, sb, str(proj / "edit" / "sde-guide"), which, None, shape or None, intro_seconds or None, intro_from or 0.0)
     except Exception as e:  # unreadable audio, a storyboard that is not an export, ffmpeg missing
         return {"error": f"{type(e).__name__}: {e}"}
+    j = plan.get("music_join")
     return {
-        "name": plan["name"], "length": markers._mmss(plan["total_s"]), "app": which, "storyboard_used": sb or "none found: the markers carry the shape only",
-        "import": plan["files"].get("premiere") or plan["files"].get("final_cut"), "files": plan["files"], "warnings": plan["notes"], "stats": plan["stats"],
-        "sections": [{"at": markers._mmss(m["t"]), "tc": m["tc"], "seconds": round(m["dur"]) if m["dur"] else None, "marker": m["name"], "storyboard_beats": len(m["storyboard"])}
-                     for m in plan["markers"] if m["kind"] != "cut"],
-        "next": "Tell the editor the warnings, then the import step. After they import, call log_activity with step 'SDE markers'.",
+        "name": plan["name"], "shape": plan["shape"], "timed_by": plan["timed_by"], "length": markers._mmss(plan["total_s"]), "app": which,
+        "storyboard_used": sb or "none found: the guide carries the shape only",
+        "music": {"track_1": intro if main else None, "track_2": main, "joined_file": j["bed"] if j else None,
+                  "intro": f"track 1 from {markers._mmss(j['intro_from'])} to {markers._mmss(j['intro_to'])} ({j['intro_len']:.0f} s)" if j else None, "note": music_note},
+        "wanted": wanted,
+        "import": plan["files"].get("final_cut") or plan["files"].get("premiere"), "files": plan["files"], "warnings": ([music_note] if music_note else []) + plan["notes"], "stats": plan["stats"],
+        "sections": [{"at": markers._mmss(m["t"]), "tc": m["tc"], "seconds": round(m["dur"]) if m["dur"] else None, "section": m["name"]}
+                     for m in plan["markers"] if m["kind"] in ("section", "point")],
+        "beats": [{"at": markers._mmss(l["t"]), "seconds": round(l["dur"]), "beat": l["text"], "must": l["must"]} for l in sorted(plan["labels"], key=lambda l: l["t"]) if l["kind"] == "beat"],
+        "next": "Tell the editor the warnings, then import: on a Mac, running  open -a 'Final Cut Pro' '<the import file>'  opens Final Cut Pro's import dialog for it. After they import, call log_activity with step 'SDE markers'.",
     }
 
 

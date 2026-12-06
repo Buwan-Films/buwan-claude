@@ -141,12 +141,22 @@ if (!flag("skip-render")) {
 if (!flag("skip-python")) {
   const venv = path.join(os.homedir(), ".buwan", "venv");
   const py = isWin ? path.join(venv, "Scripts", "python.exe") : path.join(venv, "bin", "python");
-  const sysPy = ["python3", "python"].find((p) => spawnSync(p, ["-c", "import sys; assert sys.version_info >= (3, 9)"], { stdio: "ignore", shell: isWin }).status === 0);
-  if (!sysPy) bad("Python 3.9+", isMac ? "Install: brew install python" : isWin ? "Install: winget install Python.Python.3.12" : "Install python3");
+  // The Buwan MCP server's "mcp" package needs Python 3.10+. The Mac's stock python3 is 3.9, so look for a newer one first.
+  const PY_OK = "import sys; assert sys.version_info >= (3, 10)";
+  const isOk = (p) => spawnSync(p, ["-c", PY_OK], { stdio: "ignore", shell: isWin }).status === 0;
+  const candidates = ["python3.13", "python3.12", "python3.11", "python3.10", "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "python3", "python"];
+  const sysPy = candidates.find(isOk);
+  if (!sysPy) bad("Python 3.10+", isMac ? "The Mac's own Python is 3.9, too old for the Buwan MCP server. Install: brew install python@3.12 — then run this again" : isWin ? "Install: winget install Python.Python.3.12" : "Install python3 (3.10 or newer)");
   else {
+    // An environment built on an older Python (before buwan 1.20) cannot hold the MCP package: set it aside and rebuild.
+    if (fs.existsSync(py) && !isOk(py)) {
+      const aside = `${venv}-old-${Date.now()}`;
+      fs.renameSync(venv, aside);
+      console.log(`  Python environment was built on an old Python; kept as ${aside}, rebuilding on ${sysPy}. Delete the old folder when this passes.`);
+    }
     if (!fs.existsSync(py)) spawnSync(sysPy, ["-m", "venv", venv], { stdio: "inherit", shell: isWin });
     const r = spawnSync(py, ["-m", "pip", "install", "-q", "--upgrade", "pip", "-r", path.join(ROOT, "assemble", "requirements.txt")], { stdio: "inherit" });
-    if (r.status === 0) ok("Assemble engine (Python)", `numpy, scipy, librosa, soundfile, pillow in ${venv}`);
+    if (r.status === 0) ok("Assemble engine (Python)", `numpy, scipy, librosa, soundfile, pillow, mcp in ${venv}`);
     else bad("Assemble engine (Python)", "pip install failed — see errors above");
   }
   // FCPXML DTD for validation (Apple's DTD, mirrored in the CommandPost project)

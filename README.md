@@ -47,7 +47,7 @@ Pipeline pages, one per app — the editor opens theirs before starting: [**Prem
 | **Cuts (on request)** | `/buwan:plot` Story-Lock, then the engine builds the timeline to the music — measured by the proof gate |
 
 ## Editor setup (once per computer)
-Requirements: Claude Code, Node.js 20.19+, Python 3.9+, ffmpeg (Windows `winget install Gyan.FFmpeg`, macOS `brew install ffmpeg`), and read access to this repository. For transcription: whisper.cpp (`brew install whisper-cpp`; `/buwan:setup-kit` installs it and downloads the large-v3-turbo model and the voice detector into `~/.buwan/models`).
+Requirements: Claude Code, Node.js 20.19+, Python 3.10+ (macOS: `brew install python@3.12`; the Mac's own Python is 3.9), ffmpeg (Windows `winget install Gyan.FFmpeg`, macOS `brew install ffmpeg`), and read access to this repository. For transcription: whisper.cpp (`brew install whisper-cpp`; `/buwan:setup-kit` installs it and downloads the large-v3-turbo model and the voice detector into `~/.buwan/models`).
 
 1. Start Claude Code in your Buwan workspace folder (it has `projects/`).
 2. Install:
@@ -88,7 +88,7 @@ Restart Claude Code. If the CHANGELOG mentions kit changes, run `/buwan:setup-ki
 | 09 Deliver — client link, revisions, music licence, backup, archive | `/buwan:deliver` |
 | BTS for social, every shoot (alongside) | `/buwan:bts` |
 | Same-day edit, the full flow | `/buwan:sde` |
-| SDE guide markers on the music (Claude places no clips) | `/buwan:markers` |
+| SDE guide: the storyboard as labels and markers on the timeline (Claude places no clips) | `/buwan:markers` |
 | Engine reference | `/buwan:assemble` |
 
 Example: `/buwan:intake 2026-11-15_Santos-Reyes wedding E:\Cards\Santos-Reyes`
@@ -97,7 +97,7 @@ Example: `/buwan:intake 2026-11-15_Santos-Reyes wedding E:\Cards\Santos-Reyes`
 `/buwan-premiere:wedding-day 2026-11-15_Santos-Reyes_wedding --footage /Volumes/<SSD>/<raw folder>` — with the project already made and the music placed: the basics (the `_ENHANCED_` folder with every clip, exposure and white balance fixed, shaky glider shots smoothed, `5-BTS` copied as shot, no grade), then it stops. "Import the enhanced folder into Premiere" brings it in (`premiere-import` → bridge step `enhanced`). `/buwan:sync` for each new card. `/buwan:multicam` when you want the vows or an interview synced. Step by step with copyable prompts: the [Premiere Runbook](https://claude.ai/artifact/EB1wxv3VXbFY1b8oitFuik).
 
 ### The music-driven SDE in one line
-**The SDE is cut by hand, to markers.** `/buwan:markers <project> <track 2> [track 1]` lays the SDE shape onto your music as named markers (cold open, letter in, peak 1, drop-out, vow hold, peak 2, kiss, final hold, title) and writes `edit/sde-guide/SDE Guide.xml` (Premiere Pro) or `SDE Guide.fcpxml` (Final Cut Pro). Import it and place the clips yourself. With a storyboard export in the project folder, each marker also lists the storyboard beats that belong there.
+**The SDE is cut by hand, to a guide.** `/buwan:markers <project> [track 2] [track 1]` turns the storyboard into a labeled, empty Final Cut Pro timeline: one label and marker per storyboard beat, grouped under the SDE sections, on the real peaks of your music (or timed by the storyboard alone until the music is downloaded). It writes `edit/sde-guide/SDE Guide.fcpxml`; import it, then cut, grade and finish yourself. Save the storyboard export (Buwan Storyboard page → Export → JSON) in the project folder first. Wedding and corporate shapes; `--app premiere` writes sequence markers for Premiere Pro.
 
 **Buwan MCP server.** The `buwan` plugin starts a small server that gives Claude six studio tools: `sde_markers`, `get_storyboard`, `get_brand_kit`, `log_activity`, `project_status`, `studio_info`. The last two read and write the shared Edit Log in Notion, so any editor's Claude knows where the last one stopped. Setup: run `/buwan:setup-kit` once after updating (it installs the server's Python requirement), and paste the studio's Notion token into the plugin setting "Notion token" (ask the studio owner). Without the token the log stays in the project folder on your machine.
 
