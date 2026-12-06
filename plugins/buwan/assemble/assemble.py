@@ -577,7 +577,15 @@ def cmd_markers(a):
     import markers
     proj = Path(a.project)
     sb = a.storyboard or markers.find_storyboard(proj)
-    plan = markers.run(a.main, a.intro, sb, a.out or str(proj / "edit" / "sde-guide"), a.app, a.name, a.shape)
+    main, intro = a.main, a.intro
+    if not main and not a.no_music:
+        found = markers.find_music(proj, markers.load_storyboard(sb) if sb else None)
+        main, intro = found["main"], intro or found["intro"]
+        if main:
+            log(f"music found: track 1 = {Path(intro).name if intro else 'none'}, track 2 = {Path(main).name}")
+        else:
+            log(f"no music found in {', '.join(found['looked_in']) or proj}: the storyboard alone times the guide. Wanted: {found['want']}")
+    plan = markers.run(main, intro, sb, a.out or str(proj / "edit" / "sde-guide"), a.app, a.name, a.shape, a.intro_seconds, a.intro_from)
     log(f"{plan['name']} ({plan['shape']}, timed by the {plan['timed_by']}): {plan['total_s']:.0f}s, {plan['stats']['sections']} sections, {plan['stats']['beat_labels']} beat labels, {plan['stats']['cut_marks']} cut marks" + ("" if sb else " (no storyboard found: the guide carries the shape only)"))
     for n in plan["notes"]:
         log(" ", n)
@@ -649,7 +657,9 @@ def main():
     s = sub.add_parser("markers", help="SDE guide: the SDE shape as markers on the music (no clips placed) -> edit/sde-guide/ (Premiere XML, Final Cut FCPXML, guide sheet)")
     s.add_argument("project"); s.add_argument("--main", help="track 2: the story through the outro (without it the storyboard alone times the guide)"); s.add_argument("--intro", help="track 1: the intro")
     s.add_argument("--storyboard", help="Buwan Storyboard export (JSON); default: the newest *storyboard*.json in the project"); s.add_argument("--app", default="final-cut", choices=["final-cut", "premiere", "both"])
-    s.add_argument("--shape", choices=["wedding", "corporate"], help="default: from the storyboard's shoot type"); s.add_argument("--name"); s.add_argument("--out"); s.set_defaults(f=cmd_markers)
+    s.add_argument("--shape", choices=["wedding", "corporate"], help="default: from the storyboard's shoot type"); s.add_argument("--name"); s.add_argument("--out")
+    s.add_argument("--intro-seconds", type=float, help="how long the intro runs (default: the storyboard's beats before track 2)"); s.add_argument("--intro-from", type=float, default=0.0, help="where in track 1 the intro starts, in seconds")
+    s.add_argument("--no-music", action="store_true", help="do not look for music in the project folder: time the guide by the storyboard alone"); s.set_defaults(f=cmd_markers)
     s = sub.add_parser("selftest"); s.add_argument("out"); s.set_defaults(f=cmd_selftest)
     a = ap.parse_args()
     a.f(a)

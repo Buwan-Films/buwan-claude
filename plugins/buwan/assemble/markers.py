@@ -27,7 +27,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 import numpy as np
 
-from common import SEQ_FPS, Clip, file_url, frames, log, probe_clip, rt, save_json, tc
+from common import SEQ_FPS, Clip, file_url, frames, log, probe_clip, rt, run as sh, save_json, tc
 
 DROP_OUT_S = 10.0
 CLIMB_S = 14.0        # run-up before the 30 s burst of peak 2
@@ -85,6 +85,9 @@ WEDDING_STORY = {"welcome remarks": "LETTER", "about the bride": "LETTER", "abou
 FALLBACK = {"LETTER_IN": "LETTER", "DROP": "PEAK1", "REACT": "VOW", "BUILD2": "LETTER", "VOW": "LETTER", "CLIMB": "PEAK2", "KISS": "PEAK2",
             "HOLD": "RESOLVE", "RESOLVE": "PEAK2", "COLD": "PEAK1", "TITLE": "HOLD", "LOGO": "TITLE"}
 DEFAULT_BEAT_S = {"aroll": 9.0, "broll": 7.0, "montage": 6.0, "card": 4.0}
+AUDIO_EXT = {".wav", ".mp3", ".m4a", ".aif", ".aiff", ".flac"}
+INTRO_DEFAULT_S = {"corporate": 45.0, "wedding": 60.0}
+INTRO_TAIL_S = 1.6    # the intro's last hit rings out over the start of track 2
 
 
 # ---------- storyboard ----------
@@ -204,6 +207,101 @@ def assign_beats(sb: dict | None, shape: str = "wedding") -> dict[str, list[tupl
                 code = "LETTER" if i < first_vow else "RESOLVE"
         out.setdefault(code, []).append((i + 1, b))
     return out
+
+
+# ---------- music: find the files, cut the intro, join the two tracks ----------
+def _norm(x: str) -> str:
+    return "".join(ch for ch in x.lower() if ch.isalnum())
+
+
+def _title_key(name: str) -> str:
+    """'We Can Be Anything (Instrumental version), Rynn' -> 'wecanbeanything'"""
+    t = (name or "").split(",")[0]
+    if "(" in t:
+        t = t.split("(")[0]
+    return _norm(t)
+
+
+def find_music(project: str | Path, storyboard: dict | None = None) -> dict:
+    """The two music files for this project: looked for in <project>/music, <project>/Music, <project>/audio and the
+    project folder itself. Matched to the storyboard's song titles by file name; otherwise names with 'intro' / '01'
+    and 'story' / 'main' / '02'; otherwise, when a folder holds exactly one or two audio files, in name order.
+    Returns {'intro': path|None, 'main': path|None, 'looked_in': [...], 'want': {...}}."""
+    proj = Path(project)
+    files: list[Path] = []
+    looked = []
+    for d in (proj / "music", proj / "Music", proj / "audio", proj / "Audio", proj):
+        if d.is_dir():
+            looked.append(str(d))
+            files += sorted(f for f in d.iterdir() if f.is_file() and f.suffix.lower() in AUDIO_EXT and not f.name.startswith(("._", "SDE Music")))
+    sm = ((storyboard or {}).get("project") or {}).get("music") or {}
+    want = {"intro": (sm.get("t1") or {}).get("name", ""), "main": (sm.get("t2") or {}).get("name", "")}
+    got: dict = {"intro": None, "main": None}
+    for role in ("main", "intro"):
+        key = _title_key(want[role])
+        if len(key) >= 4:
+            hit = [f for f in files if key in _norm(f.stem) and str(f) not in got.values()]
+            if hit:
+                # prefer an instrumental file when the storyboard asked for one
+                hit.sort(key=lambda f: ("instrumental" in f.stem.lower()) != ("instrumental" in want[role].lower()))
+                got[role] = str(hit[0])
+    left = [f for f in files if str(f) not in got.values()]
+    if not got["main"]:
+        m = [f for f in left if any(k in _norm(f.stem) for k in ("story", "main", "track2", "music2")) or f.stem.strip().startswith(("02", "2 ", "2_", "2-"))]
+        got["main"] = str(m[0]) if m else None
+    if not got["intro"]:
+        m = [f for f in left if str(f) != got["main"] and (any(k in _norm(f.stem) for k in ("intro", "track1", "music1")) or f.stem.strip().startswith(("01", "1 ", "1_", "1-")))]
+        got["intro"] = str(m[0]) if m else None
+    left = [f for f in files if str(f) not in got.values()]
+    if not got["main"] and not got["intro"] and len(left) in (1, 2):
+        got["main"], got["intro"] = str(left[-1]), (str(left[0]) if len(left) == 2 else None)
+    elif not got["main"] and got["intro"] and len(left) == 1:
+        got["main"] = str(left[0])
+    return {**got, "looked_in": looked, "want": want}
+
+
+def intro_length(storyboard: dict | None, shape: str) -> float:
+    """How long the intro runs: the storyboard's beats before the switch to track 2, else a default per shape."""
+    if storyboard:
+        beats = storyboard["beats"]
+        ids = [b.get("id") for b in beats]
+        sw = ((storyboard.get("project") or {}).get("music") or {}).get("switchAt")
+        if sw in ids and ids.index(sw) > 0:
+            return max(25.0, min(90.0, sum(_beat_weight(b) for b in beats[:ids.index(sw)])))
+    return INTRO_DEFAULT_S.get(shape, 45.0)
+
+
+def make_bed(intro: str, main: str, want_s: float, out_dir: str | Path, start_s: float = 0.0) -> dict:
+    """One music file for the film: the intro track from start_s for about want_s, ended on a downbeat whose last hit
+    rings out, then track 2 from its own beginning. Writes <out_dir>/SDE Music.wav (48 kHz stereo) and the cut intro
+    (work/intro-cut.wav, used only for the analysis). The original files are never changed."""
+    from music import analyse
+    out = Path(out_dir)
+    (out / "work").mkdir(parents=True, exist_ok=True)
+    a = analyse(intro, "intro")
+    dur = a["duration"]
+    target = start_s + want_s
+    if target >= dur - 2.0:
+        end, note = dur, f"Track 1 is only {dur:.0f}s long, so all of it is the intro."
+    else:
+        bars = [b for b in a["bars"] if start_s + 15.0 <= b <= dur - 2.0]
+        near = [b for b in bars if abs(b - target) <= 6.0]
+        hits = a.get("hits", [])
+        # among the downbeats near the wanted length, take the one sitting on the strongest hit
+        end = max(near, key=lambda b: (any(abs(h - b) < 0.12 for h in hits), -abs(b - target))) if near else (min(bars, key=lambda b: abs(b - target)) if bars else target)
+        note = ""
+    length = end - start_s
+    tail = 0.0 if end >= dur - 0.05 else min(INTRO_TAIL_S, dur - end)
+    cut = out / "work" / "intro-cut.wav"
+    bed = out / "SDE Music.wav"
+    fade_in = f"afade=t=in:st=0:d=0.03," if start_s > 0.05 else ""
+    sh(["ffmpeg", "-y", "-v", "error", "-ss", f"{start_s:.3f}", "-t", f"{length:.3f}", "-i", intro, "-af", f"{fade_in}aresample=48000", "-ac", "2", "-c:a", "pcm_s16le", str(cut)])
+    fc = (f"[0:a]atrim=start={start_s:.3f}:end={end + tail:.3f},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,{fade_in}"
+          + (f"afade=t=out:st={length:.3f}:d={tail:.3f}" if tail > 0 else "anull") + "[i];"
+          f"[1:a]aresample=48000,aformat=channel_layouts=stereo,adelay={int(round(length * 1000))}:all=1[m];"
+          "[i][m]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.97[o]")
+    sh(["ffmpeg", "-y", "-v", "error", "-i", intro, "-i", main, "-filter_complex", fc, "-map", "[o]", "-c:a", "pcm_s16le", str(bed)])
+    return {"bed": str(bed), "intro_cut": str(cut), "intro_from": round(start_s, 3), "intro_to": round(end, 3), "intro_len": round(length, 3), "tail": round(tail, 3), "note": note}
 
 
 # ---------- music -> shape ----------
@@ -487,8 +585,11 @@ def write_guide_md(plan: dict, out: str | Path) -> str:
         L.append(f"Storyboard: {sb.get('title') or sb.get('client') or 'untitled'} ({sb['beats']} film beats)")
     L.append(f"Length {_mmss(plan['total_s'])} at 23.976, timed by the {plan['timed_by']}. Record timecode starts 01:00:00:00. No clips are placed: cut by hand to this guide.")
     L.append("")
-    for t in plan["tracks"]:
+    for t in plan.get("music_sources") or plan["tracks"]:
         L.append(f"- {t['name']}: `{Path(t['path']).name}`, {t['tempo_bpm']:.0f} bpm, in at {_mmss(t['at'])}" + (f" (storyboard: {t['storyboard']})" if t.get("storyboard") else ""))
+    j = plan.get("music_join")
+    if j:
+        L.append(f"- Joined into one file, `{Path(j['bed']).name}`: track 1 from {_mmss(j['intro_from'])} to {_mmss(j['intro_to'])} ({j['intro_len']:.0f} s), its last hit ringing out over the start of track 2. The original files are untouched.")
     if plan["notes"]:
         L += ["", "## Check first", ""] + [f"- {n}" for n in plan["notes"]]
     L += ["", "## Sections", "", "| At | Timecode | Length | Section | What goes here |", "|---|---|---|---|---|"]
@@ -615,17 +716,36 @@ def write_fcpxml(plan: dict, clips: dict[str, Clip], out: str | Path, event: str
     return GuideWriter(fplan).write(str(out))
 
 
-def run(main: str | None, intro: str | None, storyboard: str | None, out_dir: str, app: str = "final-cut", name: str | None = None, shape: str | None = None) -> dict:
-    """Build the guide and write the files. app: final-cut | premiere | both. Without main (track 2) the storyboard alone times it."""
+def run(main: str | None, intro: str | None, storyboard: str | None, out_dir: str, app: str = "final-cut", name: str | None = None, shape: str | None = None,
+        intro_s: float | None = None, intro_from: float = 0.0) -> dict:
+    """Build the guide and write the files. app: final-cut | premiere | both. Without main (track 2) the storyboard alone times it.
+    With both tracks the intro is cut to the storyboard's intro length (or intro_s) and the two are joined into one music file."""
     out = Path(out_dir)
     sb = load_storyboard(storyboard) if storyboard else None
-    who = (sb["project"].get("client") or sb["project"].get("title")) if sb else ""
+    sb_proj = (sb or {}).get("project", {})
+    who = (sb_proj.get("client") or sb_proj.get("title")) if sb else ""
     title = name or ("SDE Guide" + (f" · {who}" if who else ""))
+    shape = shape or ("corporate" if (sb_proj.get("type") or "").lower() in ("corporate", "commercial") else "wedding")
     app = (app or "final-cut").lower().replace("_", "-")
     clips: dict[str, Clip] = {}
     if main:
         from music import analyse_tracks
-        plan = build_plan(analyse_tracks(intro, main), sb, title, shape)
+        bed = None
+        if intro:
+            bed = make_bed(intro, main, float(intro_s) if intro_s else intro_length(sb, shape), out, float(intro_from or 0.0))
+            plan = build_plan(analyse_tracks(bed["intro_cut"], main), sb, title, shape)
+            # one music file carries the whole film, so one primary clip holds every marker
+            sources = [{**t, "path": p} for t, p in zip(plan["tracks"], (intro, main))]
+            plan["music_sources"] = sources
+            plan["music_join"] = bed
+            plan["tracks"] = [{"path": bed["bed"], "at": 0.0, "dur": plan["total_s"], "name": "SDE Music (track 1 + track 2)", "tempo_bpm": sources[-1]["tempo_bpm"], "storyboard": ""}]
+            if bed["note"]:
+                plan["notes"].append(bed["note"])
+            if abs(bed["intro_len"] - (float(intro_s) if intro_s else intro_length(sb, shape))) > 8:
+                plan["notes"].append(f"The intro is {bed['intro_len']:.0f}s, not the {intro_length(sb, shape):.0f}s the storyboard plans: that is where track 1 has a clean downbeat to end on.")
+        else:
+            plan = build_plan(analyse_tracks(None, main), sb, title, shape)
+            plan["music_sources"] = list(plan["tracks"])
         for t in plan["tracks"]:
             p = Path(t["path"])
             c = probe_clip(p, p.parent)
@@ -636,7 +756,9 @@ def run(main: str | None, intro: str | None, storyboard: str | None, out_dir: st
         plan = build_plan_storyboard_only(sb, title)
     else:
         raise ValueError("Nothing to build the guide from: give the storyboard export, the music (track 2), or both.")
-    files = {"plan": str(out / "sde-markers.json"), "guide": write_guide_md(plan, out / "sde-guide.md")}
+    files = {"plan": str(out / "sde-markers.json"), "guide": str(out / "sde-guide.md")}
+    if plan.get("music_join"):
+        files["music"] = plan["music_join"]["bed"]
     if app in ("premiere", "both"):
         if plan["tracks"]:
             files["premiere"] = write_premiere_xml(plan, clips, out / "SDE Guide.xml")
@@ -644,6 +766,7 @@ def run(main: str | None, intro: str | None, storyboard: str | None, out_dir: st
             plan["notes"].append("No Premiere file: the Premiere guide needs the music, because its markers sit on the sequence that holds it.")
     if app in ("final-cut", "fcp", "finalcut", "both"):
         files["final_cut"] = write_fcpxml(plan, clips, out / "SDE Guide.fcpxml")
+    write_guide_md(plan, files["guide"])
     save_json(files["plan"], plan)
     plan["files"] = files
     return plan
@@ -659,8 +782,10 @@ if __name__ == "__main__":
     ap.add_argument("--app", default="final-cut", choices=["final-cut", "premiere", "both"])
     ap.add_argument("--shape", choices=["wedding", "corporate"], help="default: from the storyboard's shoot type")
     ap.add_argument("--name")
+    ap.add_argument("--intro-seconds", type=float, help="how long the intro runs (default: the storyboard's beats before track 2)")
+    ap.add_argument("--intro-from", type=float, default=0.0, help="where in track 1 the intro starts, in seconds (default 0: the song's own opening)")
     a = ap.parse_args()
-    p = run(a.main, a.intro, a.storyboard, a.out, a.app, a.name, a.shape)
+    p = run(a.main, a.intro, a.storyboard, a.out, a.app, a.name, a.shape, a.intro_seconds, a.intro_from)
     log(f"{p['name']}: {_mmss(p['total_s'])}, {p['stats']['sections']} sections, {p['stats']['beat_labels']} beat labels, {p['stats']['cut_marks']} cut marks")
     for n in p["notes"]:
         log(" ", n)
