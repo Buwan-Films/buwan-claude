@@ -1,6 +1,6 @@
 """Buwan MCP server: the studio's shared tools for every editor's Claude.
 
-  sde_markers      the SDE shape as markers on the music (no clips placed) for Premiere Pro or Final Cut Pro
+  sde_markers      the storyboard and the SDE shape as labels and markers on an empty timeline (no clips placed)
   get_storyboard   a project's Buwan Storyboard export: beats in order, the music picked, what is still open
   get_brand_kit    palette, fonts, logo, looks, audio and timeline specs (one source for every editor)
   log_activity     one line in the shared Edit Log (Notion), so the next editor's Claude knows what happened
@@ -57,18 +57,22 @@ def _plugin() -> dict:
 
 # ---------- SDE markers ----------
 @mcp.tool()
-def sde_markers(project_dir: str, main_track: str, intro_track: str = "", storyboard: str = "", app: str = "") -> dict:
-    """Build the SDE guide: the Buwan SDE shape as named markers on the music the editor picked. Places NO clips;
-    the editor cuts by hand against the markers.
+def sde_markers(project_dir: str, main_track: str = "", intro_track: str = "", storyboard: str = "", app: str = "", shape: str = "") -> dict:
+    """Build the SDE guide for Final Cut Pro (or Premiere Pro): the storyboard's beats and the SDE shape as labels and
+    markers on an empty timeline. Places NO clips; the editor cuts, grades and finishes by hand against it.
 
     project_dir: the project folder. Files go to <project_dir>/edit/sde-guide/.
-    main_track: music track 2 (the story through the outro), full path. intro_track: music track 1, optional.
     storyboard: a Buwan Storyboard export (JSON). Empty = the newest one found in the project folder.
-    app: 'premiere' or 'final-cut'. Empty = this editor's app from the plugin settings.
+    main_track: music track 2 (the story through the outro), full path. intro_track: music track 1, optional.
+      With music, sections sit on the song's real peaks and beats. Without music, the storyboard's own order and
+      lengths time the guide (good for preparing the project before the music is downloaded).
+    app: 'final-cut' or 'premiere'. Empty = this editor's app from the plugin settings.
+    shape: 'wedding' or 'corporate'. Empty = from the storyboard's shoot type.
 
-    Returns the section markers with timecodes, warnings about how the song fits the shape, and the file to import:
-    Premiere Pro: File > Import > 'SDE Guide.xml'. Final Cut Pro: File > Import > XML > 'SDE Guide.fcpxml'.
-    Read the warnings to the editor before they import. Takes about half a minute on a 5 minute track.
+    Final Cut Pro result (File > Import > XML > 'SDE Guide.fcpxml'): the music is the primary storyline (a gap when
+    there is no music); above it two rows of switched-off title clips work as labels (row 2 sections, row 1 one label
+    per storyboard beat); the same names are markers on the primary clip. The editor connects footage with Q.
+    Read the warnings to the editor before they import. Takes about half a minute per 5 minutes of music.
     """
     import markers
     proj = Path(project_dir).expanduser()
@@ -79,19 +83,24 @@ def sde_markers(project_dir: str, main_track: str, intro_track: str = "", storyb
             return {"error": f"{label} not found: {p}"}
     which = (app or _nle()).lower().replace("_", "-")
     if which == "resolve":
-        return {"error": "SDE markers are written for Premiere Pro and Final Cut Pro only for now. Pass app='premiere' or app='final-cut'."}
+        return {"error": "The SDE guide is written for Final Cut Pro and Premiere Pro only for now. Pass app='final-cut' or app='premiere'."}
     if which not in ("premiere", "final-cut", "both"):
-        which = "premiere"
+        which = "final-cut"
     sb = str(Path(storyboard).expanduser()) if storyboard else markers.find_storyboard(proj)
+    if not sb and not main_track:
+        return {"error": "Nothing to build from. Save the storyboard export (Buwan Storyboard page > Export > JSON) in the project folder with 'storyboard' in its name, or give the music."}
     try:
-        plan = markers.run(str(Path(main_track).expanduser()), str(Path(intro_track).expanduser()) if intro_track else None, sb, str(proj / "edit" / "sde-guide"), which)
+        plan = markers.run(str(Path(main_track).expanduser()) if main_track else None, str(Path(intro_track).expanduser()) if intro_track else None,
+                           sb, str(proj / "edit" / "sde-guide"), which, None, shape or None)
     except Exception as e:  # unreadable audio, a storyboard that is not an export, ffmpeg missing
         return {"error": f"{type(e).__name__}: {e}"}
     return {
-        "name": plan["name"], "length": markers._mmss(plan["total_s"]), "app": which, "storyboard_used": sb or "none found: the markers carry the shape only",
-        "import": plan["files"].get("premiere") or plan["files"].get("final_cut"), "files": plan["files"], "warnings": plan["notes"], "stats": plan["stats"],
-        "sections": [{"at": markers._mmss(m["t"]), "tc": m["tc"], "seconds": round(m["dur"]) if m["dur"] else None, "marker": m["name"], "storyboard_beats": len(m["storyboard"])}
-                     for m in plan["markers"] if m["kind"] != "cut"],
+        "name": plan["name"], "shape": plan["shape"], "timed_by": plan["timed_by"], "length": markers._mmss(plan["total_s"]), "app": which,
+        "storyboard_used": sb or "none found: the guide carries the shape only",
+        "import": plan["files"].get("final_cut") or plan["files"].get("premiere"), "files": plan["files"], "warnings": plan["notes"], "stats": plan["stats"],
+        "sections": [{"at": markers._mmss(m["t"]), "tc": m["tc"], "seconds": round(m["dur"]) if m["dur"] else None, "section": m["name"]}
+                     for m in plan["markers"] if m["kind"] in ("section", "point")],
+        "beats": [{"at": markers._mmss(l["t"]), "seconds": round(l["dur"]), "beat": l["text"], "must": l["must"]} for l in sorted(plan["labels"], key=lambda l: l["t"]) if l["kind"] == "beat"],
         "next": "Tell the editor the warnings, then the import step. After they import, call log_activity with step 'SDE markers'.",
     }
 

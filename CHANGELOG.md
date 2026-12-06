@@ -1,5 +1,19 @@
 # Changelog
 
+## buwan 1.21.0 — 2026-12-06  (/plugin marketplace update buwan-films, restart Claude Code)
+**The storyboard on the Final Cut timeline. Corporate shape.**
+- `/buwan:markers` now turns the storyboard into a labeled, empty Final Cut Pro timeline. Nothing else is done for the editor: no clips, no grade, no effects.
+  - Two rows of switched-off title clips above the primary storyline: the sections, and one label per storyboard beat (numbered as in the storyboard, as long as its share of the section). Disabled, so they never show in the picture or the export.
+  - The same names as markers on the primary clip (sections = chapter markers, must-have beats = to-do markers, other beats and cut points = standard markers), so the Timeline Index lists the film.
+  - Each beat's storyboard note travels in its marker.
+- New **corporate shape**, picked when the storyboard's shoot type is corporate: cold open and hook burst on the intro track, first voice as track 2 starts, welcome and soundbites, keynote hold, reactions, program, climb, energy peak, the shout on the peak, closing line, final hold, tagline card, logo. Section lengths are a first judgment, not measured from a reference film: tune `SHAPES["corporate"]` in `assemble/markers.py` after the first real jobs.
+- **Works without music**: with only the storyboard export, the guide is timed by the storyboard's own lengths (a gap as the primary storyline). Run it again when the tracks are downloaded.
+- The kiss (wedding) and the shout (corporate) now close the burst, on its last strong hit.
+- Lower-third cards are overlays: they no longer take their own stretch of time.
+- BTS / social beats are left out of the film guide.
+- Final Cut Pro is the default output (`--app premiere` or `both` for Premiere; `--shape` to force a shape). MCP tool `sde_markers`: `main_track` is optional, and it returns the beats with their times.
+- Not yet checked in Final Cut Pro itself: import `SDE Guide.fcpxml` once and confirm the two label rows, the markers and the music land as described.
+
 ## buwan 1.20.1 — 2026-12-06  (/plugin marketplace update buwan-films, /buwan:setup-kit, restart Claude Code)
 **setup-kit builds the engine's Python on 3.10 or newer.**
 - The Buwan MCP server's `mcp` package needs Python 3.10+. The Mac's stock `python3` is 3.9, so on a Mac set up before 1.20 the "Assemble engine (Python)" check failed and the server could not start.

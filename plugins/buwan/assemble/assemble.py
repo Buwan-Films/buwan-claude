@@ -577,8 +577,8 @@ def cmd_markers(a):
     import markers
     proj = Path(a.project)
     sb = a.storyboard or markers.find_storyboard(proj)
-    plan = markers.run(a.main, a.intro, sb, a.out or str(proj / "edit" / "sde-guide"), a.app, a.name)
-    log(f"{plan['name']}: {plan['total_s']:.0f}s, {plan['stats']['sections']} section markers, {plan['stats']['cut_marks']} cut marks" + ("" if sb else " (no storyboard found: markers carry the shape only)"))
+    plan = markers.run(a.main, a.intro, sb, a.out or str(proj / "edit" / "sde-guide"), a.app, a.name, a.shape)
+    log(f"{plan['name']} ({plan['shape']}, timed by the {plan['timed_by']}): {plan['total_s']:.0f}s, {plan['stats']['sections']} sections, {plan['stats']['beat_labels']} beat labels, {plan['stats']['cut_marks']} cut marks" + ("" if sb else " (no storyboard found: the guide carries the shape only)"))
     for n in plan["notes"]:
         log(" ", n)
     print(json.dumps(plan["files"], indent=1))
@@ -647,9 +647,9 @@ def main():
     s.add_argument("--skeleton", help="name of the empty SDE assembly sequence the skeleton step creates (default SDE_ASSEMBLY_v1)")
     s.add_argument("--out"); s.set_defaults(f=cmd_premiere)
     s = sub.add_parser("markers", help="SDE guide: the SDE shape as markers on the music (no clips placed) -> edit/sde-guide/ (Premiere XML, Final Cut FCPXML, guide sheet)")
-    s.add_argument("project"); s.add_argument("--main", required=True, help="track 2: the story through the outro"); s.add_argument("--intro", help="track 1: the intro")
-    s.add_argument("--storyboard", help="Buwan Storyboard export (JSON); default: the newest *storyboard*.json in the project"); s.add_argument("--app", default="both", choices=["premiere", "final-cut", "both"])
-    s.add_argument("--name"); s.add_argument("--out"); s.set_defaults(f=cmd_markers)
+    s.add_argument("project"); s.add_argument("--main", help="track 2: the story through the outro (without it the storyboard alone times the guide)"); s.add_argument("--intro", help="track 1: the intro")
+    s.add_argument("--storyboard", help="Buwan Storyboard export (JSON); default: the newest *storyboard*.json in the project"); s.add_argument("--app", default="final-cut", choices=["final-cut", "premiere", "both"])
+    s.add_argument("--shape", choices=["wedding", "corporate"], help="default: from the storyboard's shoot type"); s.add_argument("--name"); s.add_argument("--out"); s.set_defaults(f=cmd_markers)
     s = sub.add_parser("selftest"); s.add_argument("out"); s.set_defaults(f=cmd_selftest)
     a = ap.parse_args()
     a.f(a)

@@ -1,42 +1,39 @@
-"""SDE guide markers: the Buwan SDE shape laid onto the music the editor picked.
+"""SDE guide: the storyboard and the SDE shape laid onto the timeline as labels and markers.
 
-No clips are placed. The output is a sequence (Premiere Pro) or a project (Final Cut Pro) that holds the music and
-named markers; the editor cuts the film by hand against them.
+No clips are placed. The editor imports the guide and cuts, grades and finishes the film by hand against it.
 
-  in    track 1 (intro, optional) + track 2 (story through the outro), and the storyboard export (optional)
-  out   sde-markers.json   the plan (every marker, in seconds and record timecode)
-        sde-guide.md       the same as a sheet to read next to the timeline
-        SDE Guide.xml      Premiere Pro (File > Import): sequence with the music and sequence markers
-        SDE Guide.fcpxml   Final Cut Pro (File > Import > XML): project with the music in the primary storyline
-                           and the markers on the music, so they stay put while video is connected above
+  in    the storyboard export (Buwan Storyboard page, Export > JSON)
+        track 1 (intro, optional) + track 2 (story through the outro); without music the guide follows the
+        storyboard's own order and lengths
+  out   SDE Guide.fcpxml   Final Cut Pro (File > Import > XML). The music is the primary storyline (a gap when there
+                           is no music). Above it, two rows of switched-off title clips that work as labels: the
+                           sections (PEAK 1, KEYNOTE HOLD, ...) and, under them, one label per storyboard beat.
+                           The same names are markers on the primary clip, so they are in the timeline index.
+        SDE Guide.xml      Premiere Pro (File > Import): sequence with the music and sequence markers (needs music)
+        sde-guide.md       the guide as a sheet: every section and beat with its time
+        sde-markers.json   the same as data
 
-The shape is the measured reference in reference/sde-reference.html (house rules, "The SDE shape"):
-cold open, letter first, peak 1, drop-out, letter with the ceremony as punctuation, build 2, reactions,
-the vow held, peak 2 with the kiss, resolve, one final hold, title and logo last.
-Peaks come from the song itself, never from the reference film's timestamps.
+Two shapes:
+  wedding    the measured reference in reference/sde-reference.html (house rules, "The SDE shape")
+  corporate  hook burst on the intro track, first voice as track 2 starts, soundbites, the keynote held, reactions,
+             the program, a climb, the energy peak with the shout on it, the closing line, the tagline card, the logo
+Peaks come from the song itself, never from a reference film's timestamps.
 """
 from __future__ import annotations
 
 import json
-from fractions import Fraction
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 import numpy as np
 
-from common import SEQ_FPS, Clip, file_url, frames, log, probe_clip, save_json, tc
+from common import SEQ_FPS, Clip, file_url, frames, log, probe_clip, rt, save_json, tc
 
-# Reference proportions of the stretch between the end of peak 1's drop-out and the climb into peak 2.
-MID_SPLIT = [("LETTER", 62.0), ("BUILD2", 53.0), ("REACT", 23.0), ("VOW", 68.0)]
 DROP_OUT_S = 10.0
-CLIMB_S = 14.0        # entrance run before the 30 s burst of peak 2
-FINAL_HOLD_S = 27.0
-TITLE_S = 10.0
-LOGO_S = 4.0
-MIN_FILM_S = 150.0
+CLIMB_S = 14.0        # run-up before the 30 s burst of peak 2
 
-# code: (marker name, what the editor does there, Premiere colour, Final Cut marker type)
-SECTIONS = {
+# code: (name, what the editor does there, Premiere colour, Final Cut marker type)
+WEDDING_SECTIONS = {
     "COLD":   ("COLD OPEN", "4 shots, about 3 s each. No faces of the couple, no speech, no title: a vehicle, the empty venue, a detail, one person alone.", "cyan", "chapter"),
     "LETTER_IN": ("LETTER IN", "First voice is the bride's or groom's letter, not the priest or the host.", "yellow", "todo"),
     "PEAK1":  ("PEAK 1 · BURST", "Hook burst. First look, entourage, about 2.2 s per shot. Rings or invitation insert on the drop.", "red", "chapter"),
@@ -53,23 +50,50 @@ SECTIONS = {
     "TITLE":  ("TITLE", "Wedding title (07.09) over the hold. The title closes an SDE.", "green", "todo"),
     "LOGO":   ("LOGO END CARD", "Logo end card (06.08), the very last shot.", "green", "todo"),
 }
+CORPORATE_SECTIONS = {
+    "COLD":   ("COLD OPEN", "The venue before the guests, about 3 s per shot. No faces, no speech. The intro track is building.", "cyan", "chapter"),
+    "LETTER_IN": ("FIRST VOICE", "Track 2 comes in soft under the first line of the film: the committee or the host.", "yellow", "todo"),
+    "PEAK1":  ("HOOK BURST", "Event title on the first hit, then arrivals, outfits, poses and shoutouts to the lens. About 2 s per shot, cut on the beat.", "red", "chapter"),
+    "DROP":   ("INTRO OUT", "The last hits of the intro: 2 or 3 slower shots, then a breath before track 2.", "white", "chapter"),
+    "LETTER": ("WELCOME · SOUNDBITES", "The first voice, the host, the prayer, employee soundbites. Speech carries it; cut b-roll to the lines. Music about 15 dB under.", "yellow", "chapter"),
+    "VOW":    ("KEYNOTE HOLD", "The head's message. Hold the speaker 4 s or more per shot, few cutaways, lower third on the first line.", "purple", "chapter"),
+    "REACT":  ("REACTIONS", "Faces listening, nods, applause. Exec lines if there are any.", "blue", "chapter"),
+    "BUILD2": ("PROGRAM · TOGETHER", "Awards, winners' tables, group photos, the people who ran the night. Energy up, about 2.4 s per shot.", "orange", "chapter"),
+    "CLIMB":  ("CLIMB", "Music climbs. Quick single-shot answers to the lens, one per beat.", "orange", "chapter"),
+    "PEAK2":  ("ENERGY PEAK", "The burst: the toast, performances, the dance floor. About 1.5 s per shot, at least 15 cuts in 30 s.", "red", "chapter"),
+    "KISS":   ("THE SHOUT", "The all-together shout lands here, on the peak. Arms up is the cut point.", "red", "todo"),
+    "RESOLVE": ("CLOSING LINE", "One soundbite that ends the film. A callback to the tagline ranks highest.", "blue", "chapter"),
+    "HOLD":   ("FINAL HOLD", "One wide of everyone together, no cuts, under the last line.", "purple", "chapter"),
+    "TITLE":  ("TAGLINE CARD", "The client's tagline on a quote card. Gold on ink, no script face.", "green", "todo"),
+    "LOGO":   ("LOGO END CARD", "Logo end card (06.08), the very last shot.", "green", "todo"),
+}
+SHAPES = {
+    "wedding": {"sections": WEDDING_SECTIONS, "min_s": 150.0, "final_hold_s": 27.0, "title_s": 10.0, "logo_s": 4.0,
+                "mid": [("LETTER", 62.0), ("BUILD2", 53.0), ("REACT", 23.0), ("VOW", 68.0)],
+                "cuts": {"PEAK1": 2.2, "BUILD2": 2.4, "VOW": 3.5, "PEAK2": 1.5}},
+    "corporate": {"sections": CORPORATE_SECTIONS, "min_s": 100.0, "final_hold_s": 14.0, "title_s": 7.0, "logo_s": 3.5,
+                  "mid": [("LETTER", 60.0), ("VOW", 50.0), ("REACT", 20.0), ("BUILD2", 50.0)],
+                  "cuts": {"PEAK1": 2.1, "BUILD2": 2.4, "VOW": 4.0, "PEAK2": 1.5}},
+}
 # Premiere marker colours as ARGB, in the order of its marker colour menu.
 PPRO_ARGB = {"green": 0xFF718637, "red": 0xFFD22C36, "purple": 0xFFAF8BB1, "orange": 0xFFE96F24, "yellow": 0xFFD0A12B,
              "white": 0xFFFFFFFF, "blue": 0xFF428DFC, "cyan": 0xFF19F4D6}
 
-STORY_TO_SECTION = {
-    "welcome remarks": "LETTER", "about the bride": "LETTER", "about the groom": "LETTER", "power statements": "LETTER",
-    "first looks": "PEAK1", "vows": "VOW", "kiss": "KISS", "final wishes": "RESOLVE",
-}
+WEDDING_STORY = {"welcome remarks": "LETTER", "about the bride": "LETTER", "about the groom": "LETTER", "power statements": "LETTER",
+                 "first looks": "PEAK1", "vows": "VOW", "kiss": "KISS", "final wishes": "RESOLVE"}
+# If a section does not exist in this film (short music, no intro track), its beats go to the next one in this chain.
+FALLBACK = {"LETTER_IN": "LETTER", "DROP": "PEAK1", "REACT": "VOW", "BUILD2": "LETTER", "VOW": "LETTER", "CLIMB": "PEAK2", "KISS": "PEAK2",
+            "HOLD": "RESOLVE", "RESOLVE": "PEAK2", "COLD": "PEAK1", "TITLE": "HOLD", "LOGO": "TITLE"}
+DEFAULT_BEAT_S = {"aroll": 9.0, "broll": 7.0, "montage": 6.0, "card": 4.0}
 
 
 # ---------- storyboard ----------
 def load_storyboard(path: str | Path) -> dict:
-    """Read a Buwan Storyboard export (the page's Export > JSON). Returns {project, beats} with deleted beats dropped."""
+    """Read a Buwan Storyboard export. Returns {project, beats}: the film's beats only (deleted and social/BTS beats dropped)."""
     d = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(d, dict) or not isinstance(d.get("beats"), list):
         raise ValueError(f"{path} is not a Buwan Storyboard export (no beats).")
-    beats = [b for b in d["beats"] if isinstance(b, dict) and not b.get("deleted") and not b.get("out")]
+    beats = [b for b in d["beats"] if isinstance(b, dict) and not b.get("deleted") and not b.get("out") and not b.get("social")]
     return {"project": d.get("project") or {}, "beats": beats, "by": d.get("by", ""), "at": d.get("at", "")}
 
 
@@ -97,35 +121,88 @@ def _beat_line(n: int, b: dict) -> str:
         who = f"{b.get('speaker')}: " if b.get("speaker") else ""
         t = f" [{b['tc']}]" if b.get("tc") else ""
         return f"#{n} {who}\"{b['words'].strip()}\"{t}"
+    if b.get("speaker") and not b.get("shot"):
+        return f"#{n} {b['speaker']} ({b.get('story') or 'speech'})"
     return f"#{n} {b.get('kind', 'shot')}: {(b.get('shot') or '').strip()}"
 
 
-def assign_beats(sb: dict | None) -> dict[str, list[str]]:
-    """Storyboard beats -> the section each one belongs to. Order inside a section is the storyboard's order."""
-    out: dict[str, list[str]] = {}
+def _beat_label(n: int, b: dict, limit: int = 58) -> str:
+    """The short name drawn on the timeline label."""
+    if b.get("kind") == "card":
+        txt = f"CARD · {(b.get('slots') or {}).get('main', '') or b.get('tpl', '')}"
+    elif b.get("words"):
+        txt = f"{b.get('speaker') or 'Speech'} · \"{b['words'].strip()}\""
+    elif b.get("speaker") and b.get("kind") in ("aroll", "broll"):
+        txt = f"{b['speaker']} · {b.get('story') or 'speech'}"
+    else:
+        txt = (b.get("shot") or b.get("story") or b.get("kind") or "shot").strip()
+    txt = f"{n:02d} {txt}"
+    return txt if len(txt) <= limit else txt[:limit - 1].rstrip(" ,.:;") + "…"
+
+
+def _beat_weight(b: dict) -> float:
+    try:
+        d = float(b.get("dur") or 0)
+    except (TypeError, ValueError):
+        d = 0.0
+    return d if d > 0 else DEFAULT_BEAT_S.get(b.get("kind"), 6.0)
+
+
+def assign_beats(sb: dict | None, shape: str = "wedding") -> dict[str, list[tuple[int, dict]]]:
+    """Storyboard beats -> the section each one belongs to, as (number, beat). Order inside a section is the storyboard's order."""
+    out: dict[str, list[tuple[int, dict]]] = {}
     if not sb:
         return out
     beats = sb["beats"]
     n_total = len(beats)
-    vow_idx = [i for i, b in enumerate(beats) if (b.get("story") or "").strip().lower() == "vows"]
-    first_vow = vow_idx[0] if vow_idx else int(n_total * 0.6)
-    last_montage_hold = max((i for i, b in enumerate(beats) if b.get("kind") == "montage" and b.get("pace") == "hold"), default=-1)
+    ids = [b.get("id") for b in beats]
+    switch_at = ((sb.get("project") or {}).get("music") or {}).get("switchAt")
+    switch = ids.index(switch_at) if switch_at in ids else None   # first beat on music track 2
     for i, b in enumerate(beats):
         story = (b.get("story") or "").strip().lower()
-        kind, pace = b.get("kind"), b.get("pace")
-        if kind == "card":
-            code = {"title": "TITLE", "end": "LOGO"}.get(b.get("tpl"), "RESOLVE")
-        elif story in STORY_TO_SECTION:
-            code = STORY_TO_SECTION[story]
-        elif kind == "montage" and pace == "burst":
-            code = "PEAK1" if i < first_vow and i < n_total * 0.5 else "PEAK2"
-        elif kind == "montage" and pace == "hold":
-            code = "COLD" if i == 0 else ("HOLD" if i == last_montage_hold and i > first_vow else "REACT")
-        elif kind == "montage":
-            code = "BUILD2"
+        kind, pace, tpl = b.get("kind"), b.get("pace"), b.get("tpl")
+        on_intro = switch is not None and i < switch
+        if shape == "corporate":
+            st = (b.get("shotType") or "").lower()
+            if kind == "card":
+                code = {"end": "LOGO", "quote": "TITLE", "lower": "VOW"}.get(tpl, "PEAK1" if (on_intro or switch is None and i < n_total * 0.3) else "TITLE")
+            elif story == "closing cta":
+                code = "RESOLVE" if kind in ("aroll", "broll") else "KISS"
+            elif story == "keynote soundbites":
+                code = "VOW"
+            elif story == "exec pull-quotes":
+                code = "REACT"
+            elif story == "employee soundbites":
+                code = "LETTER"
+            elif story == "awards":
+                code = "BUILD2"
+            elif story == "together":
+                code = "CLIMB" if pace == "burst" else "BUILD2"
+            elif story == "crowd energy":
+                code = "PEAK1" if (on_intro or (switch is None and i < n_total * 0.4)) else "PEAK2"
+            elif kind in ("aroll", "broll"):
+                code = "LETTER"
+            elif kind == "montage" and (on_intro or switch is None):
+                code = "COLD" if (pace == "hold" or "establish" in st or "drone" in st) and i < 3 else "PEAK1"
+            else:
+                code = "BUILD2"
         else:
-            code = "LETTER" if i < first_vow else "RESOLVE"
-        out.setdefault(code, []).append(_beat_line(i + 1, b))
+            vow_idx = [k for k, x in enumerate(beats) if (x.get("story") or "").strip().lower() == "vows"]
+            first_vow = vow_idx[0] if vow_idx else int(n_total * 0.6)
+            last_hold = max((k for k, x in enumerate(beats) if x.get("kind") == "montage" and x.get("pace") == "hold"), default=-1)
+            if kind == "card":
+                code = {"title": "TITLE", "end": "LOGO"}.get(tpl, "RESOLVE")
+            elif story in WEDDING_STORY:
+                code = WEDDING_STORY[story]
+            elif kind == "montage" and pace == "burst":
+                code = "PEAK1" if i < first_vow and i < n_total * 0.5 else "PEAK2"
+            elif kind == "montage" and pace == "hold":
+                code = "COLD" if i == 0 else ("HOLD" if i == last_hold and i > first_vow else "REACT")
+            elif kind == "montage":
+                code = "BUILD2"
+            else:
+                code = "LETTER" if i < first_vow else "RESOLVE"
+        out.setdefault(code, []).append((i + 1, b))
     return out
 
 
@@ -152,58 +229,110 @@ def _every(beats: list[float], t0: float, t1: float, target_s: float) -> list[fl
     """Cut points between t0 and t1: every n-th beat, n chosen so the shot length is closest to target_s."""
     inside = [b for b in beats if t0 - 1e-3 <= b < t1 - 0.4]
     if len(inside) < 3:
-        return [round(t0 + i * target_s, 3) for i in range(1, int((t1 - t0) / target_s))]
+        return [round(t0 + i * target_s, 3) for i in range(1, int((t1 - t0) / max(target_s, 0.5)))]
     period = float(np.median(np.diff(inside)))
     n = max(1, min(8, int(round(target_s / period))))
     return [round(b, 3) for b in inside[::n][1:]]
 
 
-def build_plan(music: dict, storyboard: dict | None = None, name: str = "SDE Guide") -> dict:
-    """music: music.analyse_tracks() output ({'main': {...}, 'intro': {...}?}). Returns the marker plan."""
+def _split(items: list[tuple[int, dict]], t0: float, t1: float, grid: list[float]) -> list[tuple[float, float, int, dict]]:
+    """Share [t0, t1] among the beats by their planned lengths; boundaries land on bars where that keeps every beat 1 s or more."""
+    if not items or t1 - t0 < 0.5:
+        return []
+    w = [_beat_weight(b) for _, b in items]
+    total = sum(w)
+    edges, acc = [t0], 0.0
+    for x in w[:-1]:
+        acc += x
+        raw = t0 + (t1 - t0) * acc / total
+        s = _snap(raw, grid, 1.2)
+        edges.append(s if edges[-1] + 1.0 <= s <= t1 - 1.0 else max(raw, edges[-1] + 0.25))
+    edges.append(t1)
+    return [(edges[k], edges[k + 1] - edges[k], n, b) for k, (n, b) in enumerate(items) if edges[k + 1] - edges[k] > 0.2]
+
+
+def _labels(spans: list[tuple[str, float, float]], assigned: dict, sections: dict, grid: list[float], fr) -> tuple[list[dict], dict[str, list[str]]]:
+    """Timeline labels: row 2 = sections, row 1 = storyboard beats. Also the beat lines per section, for the marker notes."""
+    have = {c for c, _, _ in spans}
+    placed: dict[str, list[tuple[int, dict]]] = {}
+    for code, items in assigned.items():
+        c = code
+        for _ in range(6):
+            if c in have:
+                break
+            c = FALLBACK.get(c, "LETTER")
+        if c not in have:
+            c = next(iter(have))
+        placed.setdefault(c, []).extend(items)
+    labels, lines = [], {}
+    for code, a, b in spans:
+        labels.append({"row": 2, "kind": "section", "code": code, "t": round(fr(a), 3), "dur": round(fr(b) - fr(a), 3), "text": sections[code][0]})
+        items = sorted(placed.get(code, []), key=lambda x: x[0])
+        lines[code] = [_beat_line(n, x) for n, x in items]
+        timed = [(n, x) for n, x in items if not (x.get("kind") == "card" and x.get("tpl") == "lower")]
+        for t, d, n, x in _split(timed, a, b, grid):
+            labels.append({"row": 1, "kind": "beat", "code": code, "n": n, "t": round(fr(t), 3), "dur": round(fr(t + d) - fr(t), 3), "text": _beat_label(n, x),
+                           "must": bool(x.get("must")), "note": (x.get("note") or "").strip()})
+    return [l for l in labels if l["dur"] > 0], lines
+
+
+def build_plan(music: dict, storyboard: dict | None = None, name: str = "SDE Guide", shape: str | None = None) -> dict:
+    """music: music.analyse_tracks() output ({'main': {...}, 'intro': {...}?}). Returns the guide plan (markers + labels)."""
+    sb_proj = (storyboard or {}).get("project", {})
+    shape = shape or ("corporate" if (sb_proj.get("type") or "").lower() in ("corporate", "commercial") else "wedding")
+    S = SHAPES[shape]
+    sections = S["sections"]
     main, intro = music["main"], music.get("intro")
     fr = lambda t: frames(t) / float(SEQ_FPS)  # onto the 23.976 frame grid
     T2 = fr(intro["duration"]) if intro else 0.0
     T = fr(T2 + main["duration"])
-    beats = ([b for b in intro["beats"]] if intro else []) + [T2 + b for b in main["beats"]]
-    bars = ([b for b in intro["bars"]] if intro else []) + [T2 + b for b in main["bars"]]
-    hits = ([h for h in intro.get("hits", [])] if intro else []) + [T2 + h for h in main.get("hits", [])]
+    beats = (list(intro["beats"]) if intro else []) + [T2 + b for b in main["beats"]]
+    bars = (list(intro["bars"]) if intro else []) + [T2 + b for b in main["bars"]]
+    hits = (list(intro.get("hits", [])) if intro else []) + [T2 + h for h in main.get("hits", [])]
     notes: list[str] = []
-    if T < MIN_FILM_S:
-        notes.append(f"WARN: the music runs {T:.0f}s. The two-peak shape needs about {MIN_FILM_S:.0f}s or more; sections below are squeezed.")
+    if T < S["min_s"]:
+        notes.append(f"WARN: the music runs {T:.0f}s. This shape needs about {S['min_s']:.0f}s or more; sections below are squeezed.")
+    two_track_corp = shape == "corporate" and intro is not None   # the intro track is the whole hook; the first voice waits for track 2
 
     # peak 1
     if intro:
-        p1 = _best_window(intro["energy_10hz"], 8.0, intro["duration"], min(30.0, max(12.0, intro["duration"] - 10.0)))
         p1_len = min(30.0, max(12.0, intro["duration"] - 10.0))
+        p1 = _best_window(intro["energy_10hz"], 8.0, intro["duration"], p1_len)
         if p1 is None:
             p1, p1_len = max(8.0, T2 * 0.4), max(8.0, T2 * 0.5)
     else:
-        p1 = _best_window(main["energy_10hz"], 13.0, max(50.0, T * 0.35))
         p1_len = 30.0
+        p1 = _best_window(main["energy_10hz"], 13.0, max(50.0, T * 0.35))
         if p1 is None:
             p1 = min(26.0, T * 0.1)
     p1 = _snap(p1, bars)
-    p1_end = _snap(min(p1 + p1_len, T * 0.4), bars)
+    p1_end = min(p1 + p1_len, T2) if two_track_corp else _snap(min(p1 + p1_len, T * 0.4), bars)
+    if two_track_corp:
+        cold_end, letter_in = p1, T2
+        drop_end = T2
+    else:
+        cold_end = min(13.0, max(6.0, p1 - 4.0))
+        letter_in = cold_end = _snap(cold_end, bars, 1.5)
+        drop_end = _snap(p1_end + DROP_OUT_S, bars, 2.0)
 
     # peak 2 (always on track 2)
-    lo = max(p1_end - T2 + 45.0, (T * 0.55) - T2)
-    hi = main["duration"] - (FINAL_HOLD_S + 8.0)
+    lo = max(drop_end - T2 + 45.0, (T * 0.55) - T2)
+    hi = main["duration"] - (S["final_hold_s"] + 8.0)
     p2m = _best_window(main["energy_10hz"], lo, hi)
     if p2m is None:
         p2m = max(0.0, T * 0.72 - T2)
-        notes.append("WARN: no room for a clear second peak after the first one. Peak 2 is placed at about 72% of the runtime; check it by ear.")
+        notes.append("WARN: no room for a clear second peak after the first one. The peak is placed at about 72% of the runtime; check it by ear.")
     p2 = _snap(T2 + p2m, bars)
     p2_end = _snap(p2 + 30.0, bars)
     e = np.asarray(main["energy_10hz"], dtype=float)
     seg = lambda a, b: float(e[int(max(0, a - T2) * 10):max(int(max(0, a - T2) * 10) + 1, int(max(0, b - T2) * 10))].mean()) if len(e) else 0.0
-    climb = _snap(max(p1_end + DROP_OUT_S + 20.0, p2 - CLIMB_S), bars)
+    climb = _snap(max(drop_end + 20.0, p2 - CLIMB_S), bars)
 
-    # the stretch between the two peaks
-    drop_end = _snap(p1_end + DROP_OUT_S, bars, 2.0)
+    # the stretch between the hook and the climb
     span = climb - drop_end
-    split = MID_SPLIT if span >= 90 else [("LETTER", 1.0), ("VOW", 1.0)]
+    split = S["mid"] if span >= 90 else [("LETTER", 1.0), ("VOW", 1.0)]
     if span < 90:
-        notes.append("The stretch between the peaks is short, so it is only the letter and the vow hold (no second build, no reactions section).")
+        notes.append(f"The stretch between the peaks is short, so it is only \"{sections['LETTER'][0]}\" and \"{sections['VOW'][0]}\".")
     total_w = sum(w for _, w in split)
     mids, t = [], drop_end
     for i, (code, w) in enumerate(split):
@@ -212,23 +341,37 @@ def build_plan(music: dict, storyboard: dict | None = None, name: str = "SDE Gui
         t = t1
 
     # ending
-    hold = _snap(max(p2_end + 6.0, T - FINAL_HOLD_S), bars, 1.5)
-    if T - hold < 20:
-        notes.append(f"WARN: only {T - hold:.0f}s left for the final hold after peak 2 (house rule: 25 to 30 s). Pick a longer track 2 or one with an earlier peak.")
-    title = max(hold + 2.0, T - TITLE_S)
-    logo = max(title + 1.0, T - LOGO_S)
-    kiss_hits = [h for h in hits if p2 + 15.0 <= h <= min(p2_end + 12.0, hold - 2.0)]
-    kiss = _snap(kiss_hits[-1] if kiss_hits else p2_end - 2.0, bars, 1.5)
-    if kiss >= p2_end:  # keep it inside the burst
-        kiss = max([b for b in bars if p2 < b < p2_end - 0.5] or [p2_end - 2.0])
+    hold = _snap(max(p2_end + 6.0, T - S["final_hold_s"]), bars, 1.5)
+    if T - hold < S["final_hold_s"] * 0.7:
+        notes.append(f"WARN: only {T - hold:.0f}s left for the final hold after the peak (this shape wants about {S['final_hold_s']:.0f}s). Pick a longer track 2 or one with an earlier peak.")
+    title = max(hold + 2.0, T - S["title_s"])
+    logo = max(title + 1.0, T - S["logo_s"])
+    # the kiss / the shout closes the burst: the last strong hit in its final seconds
+    kiss_hits = [h for h in hits if p2_end - 8.0 <= h <= p2_end - 2.0]
+    kiss = _snap(kiss_hits[-1] if kiss_hits else p2_end - 4.0, bars, 1.5)
+    if not (p2 + 8.0 < kiss < p2_end - 1.0):
+        kiss = max([x for x in bars if p2 + 8.0 < x < p2_end - 1.5] or [p2_end - 4.0])
 
-    assigned = assign_beats(storyboard)
+    # every stretch of the film, in order
+    spans: list[tuple[str, float, float]] = [("COLD", 0.0, cold_end)]
+    if not two_track_corp and p1 - letter_in > 1.5:
+        spans.append(("LETTER_IN", letter_in, p1))
+    spans.append(("PEAK1", p1, p1_end))
+    if drop_end - p1_end > 1.5:
+        spans.append(("DROP", p1_end, drop_end))
+    spans += mids
+    spans += [("CLIMB", climb, p2), ("PEAK2", p2, kiss), ("KISS", kiss, p2_end), ("RESOLVE", p2_end, hold),
+              ("HOLD", hold, title), ("TITLE", title, logo), ("LOGO", logo, T)]
+    spans = [(c, a, b) for c, a, b in spans if b - a > 0.3]
+
+    assigned = assign_beats(storyboard, shape)
+    labels, lines = _labels(spans, assigned, sections, bars, fr)
     marks: list[dict] = []
 
     def sec(code, t0, t1=None):
-        nm, what, color, fkind = SECTIONS[code]
+        nm, what, color, fkind = sections[code]
         marks.append({"code": code, "kind": "section" if t1 else "point", "t": round(fr(t0), 3), "dur": round(fr(t1) - fr(t0), 3) if t1 else 0.0,
-                      "name": nm, "note": what, "color": color, "fcp": fkind, "storyboard": assigned.get(code, [])})
+                      "name": nm, "note": what, "color": color, "fcp": fkind, "storyboard": lines.get(code, [])})
 
     def cuts(code, t0, t1, target, label):
         pts = _every(beats, t0, t1, target)
@@ -236,65 +379,100 @@ def build_plan(music: dict, storyboard: dict | None = None, name: str = "SDE Gui
             marks.append({"code": code, "kind": "cut", "t": round(fr(p), 3), "dur": 0.0, "name": f"{label} {i}", "note": "", "color": "white", "fcp": "std", "storyboard": []})
         return len(pts) + 1
 
-    cold_end = min(13.0, max(6.0, p1 - 4.0))
-    letter_in = _snap(cold_end, bars, 1.5)
-    sec("COLD", 0.0, letter_in)
-    n_cold = cuts("COLD", 0.0, letter_in, letter_in / 4.0, "open shot")
-    sec("LETTER_IN", letter_in)
-    sec("PEAK1", p1, p1_end)
-    n_p1 = cuts("PEAK1", p1, p1_end, 2.2, "cut")
-    sec("DROP", p1_end, drop_end)
-    cuts("DROP", p1_end, drop_end, (drop_end - p1_end) / 3.0, "slow shot")
-    for code, a, b in mids:
+    C = S["cuts"]
+    at = {c: (a, b) for c, a, b in spans}
+    for code, a, b in spans:
         sec(code, a, b)
-        if code == "BUILD2":
-            cuts(code, a, b, 2.4, "cut")
-        elif code == "VOW":
-            cuts(code, a, b, 3.5, "vow shot")
-    sec("CLIMB", climb, p2)
-    sec("PEAK2", p2, p2_end)
-    n_p2 = cuts("PEAK2", p2, p2_end, 1.5, "cut")
-    sec("KISS", kiss)
-    sec("RESOLVE", p2_end, hold)
-    sec("HOLD", hold, T)
-    sec("TITLE", title)
-    sec("LOGO", logo)
-    marks.sort(key=lambda m: (m["t"], 0 if m["kind"] != "cut" else 1))
+    if "LETTER_IN" not in at:
+        sec("LETTER_IN", letter_in)
+    n_cold = cuts("COLD", 0.0, cold_end, cold_end / 4.0 if not two_track_corp else 3.3, "open shot")
+    n_p1 = cuts("PEAK1", p1, p1_end, C["PEAK1"], "cut")
+    if "DROP" in at:
+        cuts("DROP", p1_end, drop_end, (drop_end - p1_end) / 3.0, "slow shot")
+    if "BUILD2" in at:
+        cuts("BUILD2", *at["BUILD2"], C["BUILD2"], "cut")
+    if "VOW" in at:
+        cuts("VOW", *at["VOW"], C["VOW"], "hold shot")
+    n_p2 = cuts("PEAK2", p2, kiss, C["PEAK2"], "cut")
+    n_p2 = int(round(n_p2 * 30.0 / max(kiss - p2, 1.0)))   # as shots per 30 s
+    for l in labels:
+        if l["kind"] == "beat":
+            marks.append({"code": l["code"], "kind": "beat", "t": l["t"], "dur": 0.0, "name": l["text"], "note": l["note"], "color": "yellow", "fcp": "todo" if l["must"] else "std", "storyboard": []})
+    order = {"section": 0, "point": 0, "beat": 1, "cut": 2}
+    marks.sort(key=lambda m: (m["t"], order[m["kind"]]))
     for m in marks:
         m["tc"] = tc(m["t"])
 
     # does the song fit the shape?
     if n_p2 < 15:
-        notes.append(f"WARN: peak 2 has {n_p2} shots in 30 s on this tempo (house rule: at least 15). Cut on the half beat there, or pick a faster track.")
+        notes.append(f"WARN: the peak has {n_p2} shots in 30 s on this tempo (house rule: at least 15). Cut on the half beat there, or pick a faster track.")
     vow = next(((a, b) for c, a, b in mids if c == "VOW"), None)
     if vow and vow[0] >= T2 and seg(*vow) > 0.75 * max(seg(p2, p2_end), 1e-6):
-        notes.append("WARN: the music under the vow hold is almost as loud as peak 2. Duck it about 15 dB there, or move the vow to a quieter stretch by ear.")
+        notes.append(f"WARN: the music under \"{sections['VOW'][0]}\" is almost as loud as the peak. Duck it about 15 dB there, or move that part to a quieter stretch by ear.")
     if not intro and seg(p1, p1_end) < 0.6 * max(seg(p2, p2_end), 1e-6):
-        notes.append("Peak 1 is clearly softer than peak 2 on this track. That is fine; keep the first burst shorter if it does not carry.")
-
-    sb_proj = (storyboard or {}).get("project", {})
+        notes.append("The first peak is clearly softer than the second on this track. That is fine; keep the first burst shorter if it does not carry.")
     sb_music = sb_proj.get("music") or {}
     for key, tr in (("t1", intro), ("t2", main)):
         want = sb_music.get(key) or {}
         if tr and want.get("bpm"):
             try:
-                if abs(float(want["bpm"]) - tr["tempo_bpm"]) > 6 and abs(float(want["bpm"]) * 2 - tr["tempo_bpm"]) > 6 and abs(float(want["bpm"]) - tr["tempo_bpm"] * 2) > 6:
+                w = float(want["bpm"])
+                if min(abs(w - tr["tempo_bpm"]), abs(w * 2 - tr["tempo_bpm"]), abs(w - tr["tempo_bpm"] * 2)) > 6:
                     notes.append(f"WARN: the storyboard says track {key[1]} is {want['bpm']} bpm; this file measures {tr['tempo_bpm']:.0f} bpm. Is it the same song?")
             except ValueError:
                 pass
-    if storyboard and (sb_proj.get("film") or "SDE").upper() != "SDE":
+    if storyboard and shape == "wedding" and (sb_proj.get("film") or "SDE").upper() != "SDE":
         notes.append(f"The storyboard is a {sb_proj.get('film')} film. These markers follow the SDE shape.")
+    if storyboard and (sb_music.get("t1") or {}).get("name") and not intro:
+        notes.append("The storyboard has an intro track, but no track 1 file was given: the whole guide is on track 2.")
 
     tracks = []
     if intro:
         tracks.append({"path": intro["path"], "at": 0.0, "dur": round(T2, 3), "name": "Music 1 (intro)", "tempo_bpm": intro["tempo_bpm"], "storyboard": (sb_music.get("t1") or {}).get("name", "")})
     tracks.append({"path": main["path"], "at": round(T2, 3), "dur": round(T - T2, 3), "name": "Music 2 (story)", "tempo_bpm": main["tempo_bpm"], "storyboard": (sb_music.get("t2") or {}).get("name", "")})
     return {
-        "v": 1, "name": name, "fps": "23.976", "start_tc": "01:00:00:00", "total_s": round(T, 3), "tracks": tracks, "markers": marks, "notes": notes,
+        "v": 2, "name": name, "shape": shape, "timed_by": "music", "fps": "23.976", "start_tc": "01:00:00:00", "total_s": round(T, 3),
+        "tracks": tracks, "markers": marks, "labels": labels, "notes": notes,
         "storyboard": {"title": sb_proj.get("title", ""), "client": sb_proj.get("client", ""), "date": sb_proj.get("date", ""), "beats": len((storyboard or {}).get("beats", []))} if storyboard else None,
-        "stats": {"sections": sum(1 for m in marks if m["kind"] == "section"), "cut_marks": sum(1 for m in marks if m["kind"] == "cut"),
-                  "cold_open_shots": n_cold, "peak1_shots": n_p1, "peak2_shots": n_p2, "final_hold_s": round(T - hold, 1)},
+        "stats": {"sections": sum(1 for m in marks if m["kind"] == "section"), "beat_labels": sum(1 for l in labels if l["kind"] == "beat"),
+                  "cut_marks": sum(1 for m in marks if m["kind"] == "cut"), "cold_open_shots": n_cold, "peak1_shots": n_p1, "peak2_shots": n_p2, "final_hold_s": round(T - hold, 1)},
     }
+
+
+def build_plan_storyboard_only(storyboard: dict, name: str = "SDE Guide") -> dict:
+    """No music yet: the storyboard's beats one after another at their planned lengths; sections are the storyboard's own story names."""
+    fr = lambda t: frames(t) / float(SEQ_FPS)
+    labels, marks, t = [], [], 0.0
+    run = {"name": None, "t0": 0.0}
+
+    def close_run(t_end):
+        if run["name"] is not None and t_end - run["t0"] > 0.2:
+            a, d = round(fr(run["t0"]), 3), round(fr(t_end) - fr(run["t0"]), 3)
+            labels.append({"row": 2, "kind": "section", "code": "STORY", "t": a, "dur": d, "text": run["name"].upper()})
+            marks.append({"code": "STORY", "kind": "section", "t": a, "dur": d, "name": run["name"].upper(), "note": "", "color": "orange", "fcp": "chapter", "storyboard": []})
+
+    for i, b in enumerate(storyboard["beats"]):
+        story = (b.get("story") or ("Cards" if b.get("kind") == "card" else "Other")).strip()
+        if story != run["name"]:
+            close_run(t)
+            run["name"], run["t0"] = story, t
+        d = _beat_weight(b)
+        text = _beat_label(i + 1, b)
+        note = (b.get("note") or "").strip()
+        labels.append({"row": 1, "kind": "beat", "code": "STORY", "n": i + 1, "t": round(fr(t), 3), "dur": round(fr(t + d) - fr(t), 3), "text": text, "must": bool(b.get("must")), "note": note})
+        marks.append({"code": "STORY", "kind": "beat", "t": round(fr(t), 3), "dur": 0.0, "name": text, "note": note, "color": "yellow", "fcp": "todo" if b.get("must") else "std", "storyboard": []})
+        t += d
+    close_run(t)
+    order = {"section": 0, "beat": 1}
+    marks.sort(key=lambda m: (m["t"], order[m["kind"]]))
+    for m in marks:
+        m["tc"] = tc(m["t"])
+    p = storyboard["project"]
+    return {"v": 2, "name": name, "shape": "storyboard", "timed_by": "storyboard", "fps": "23.976", "start_tc": "01:00:00:00", "total_s": round(fr(t), 3),
+            "tracks": [], "markers": marks, "labels": labels,
+            "notes": ["No music was given, so the lengths are the storyboard's own (speech beats are a guess until the lines are picked). Run it again with the two tracks to put the sections on the real peaks."],
+            "storyboard": {"title": p.get("title", ""), "client": p.get("client", ""), "date": p.get("date", ""), "beats": len(storyboard["beats"])},
+            "stats": {"sections": sum(1 for m in marks if m["kind"] == "section"), "beat_labels": sum(1 for l in labels if l["kind"] == "beat"), "cut_marks": 0}}
 
 
 # ---------- writers ----------
@@ -306,27 +484,27 @@ def write_guide_md(plan: dict, out: str | Path) -> str:
     L = [f"# {plan['name']}", ""]
     sb = plan.get("storyboard")
     if sb:
-        L.append(f"Storyboard: {sb.get('title') or sb.get('client') or 'untitled'} ({sb['beats']} beats)")
-    L.append(f"Length {_mmss(plan['total_s'])} at 23.976. Record timecode starts 01:00:00:00. No clips are placed: cut by hand to these markers.")
+        L.append(f"Storyboard: {sb.get('title') or sb.get('client') or 'untitled'} ({sb['beats']} film beats)")
+    L.append(f"Length {_mmss(plan['total_s'])} at 23.976, timed by the {plan['timed_by']}. Record timecode starts 01:00:00:00. No clips are placed: cut by hand to this guide.")
     L.append("")
     for t in plan["tracks"]:
         L.append(f"- {t['name']}: `{Path(t['path']).name}`, {t['tempo_bpm']:.0f} bpm, in at {_mmss(t['at'])}" + (f" (storyboard: {t['storyboard']})" if t.get("storyboard") else ""))
     if plan["notes"]:
         L += ["", "## Check first", ""] + [f"- {n}" for n in plan["notes"]]
-    L += ["", "## Sections", "", "| At | Timecode | Length | Marker | What goes here |", "|---|---|---|---|---|"]
+    L += ["", "## Sections", "", "| At | Timecode | Length | Section | What goes here |", "|---|---|---|---|---|"]
     for m in plan["markers"]:
-        if m["kind"] == "cut":
-            continue
-        L.append(f"| {_mmss(m['t'])} | {m['tc']} | {(str(round(m['dur'])) + ' s') if m['dur'] else ''} | **{m['name']}** | {m['note']} |")
-    if any(m["storyboard"] for m in plan["markers"]):
-        L += ["", "## Storyboard beats by section", ""]
-        for m in plan["markers"]:
-            if m["storyboard"]:
-                L += [f"**{m['name']}** ({_mmss(m['t'])})", ""] + [f"- {b}" for b in m["storyboard"]] + [""]
+        if m["kind"] in ("section", "point"):
+            L.append(f"| {_mmss(m['t'])} | {m['tc']} | {(str(round(m['dur'])) + ' s') if m['dur'] else ''} | **{m['name']}** | {m['note']} |")
+    beats = [l for l in plan["labels"] if l["kind"] == "beat"]
+    if beats:
+        L += ["", "## Storyboard beats on the timeline", "", "| At | Length | Beat | Note |", "|---|---|---|---|"]
+        for l in sorted(beats, key=lambda l: l["t"]):
+            L.append(f"| {_mmss(l['t'])} | {round(l['dur'])} s | {'**' if l['must'] else ''}{l['text']}{'** (must)' if l['must'] else ''} | {l['note'].replace('|', '/')} |")
     s = plan["stats"]
-    L += ["", "## Cut marks", "",
-          f"White markers are suggested cut points on the beat: {s['cold_open_shots']} shots in the cold open, {s['peak1_shots']} in peak 1, "
-          f"{s['peak2_shots']} in peak 2, plus the drop-out, build 2 and vow shots. Everywhere else, cut to the speech.", ""]
+    if s.get("cut_marks"):
+        L += ["", "## Cut marks", "",
+              f"Plain markers named `cut 2`, `cut 3`… are suggested cut points on the beat: {s['cold_open_shots']} shots in the cold open, {s['peak1_shots']} in the first peak, "
+              f"{s['peak2_shots']} in the energy peak, plus the held and program sections. Everywhere else, cut to the speech.", ""]
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_text("\n".join(L), encoding="utf-8")
     return str(out)
@@ -354,18 +532,21 @@ def write_premiere_xml(plan: dict, clips: dict[str, Clip], out: str | Path) -> s
         file_full = (f'<file id="file-{i}"><name>{escape(Path(c.path).name)}</name><pathurl>{escape(file_url(c.path))}</pathurl>{rate}<duration>{f_dur}</duration>'
                      f'<media><audio><samplecharacteristics><depth>16</depth><samplerate>{c.audio_rate}</samplerate></samplecharacteristics>'
                      f'<channelcount>{c.audio_channels or 2}</channelcount></audio></media></file>')
+        file_ref = f'<file id="file-{i}"/>'
         for k in range(ch):
             links = "".join(f'<link><linkclipref>clip-{i}-{j + 1}</linkclipref><mediatype>audio</mediatype><trackindex>{j + 1}</trackindex><clipindex>{i}</clipindex></link>' for j in range(ch)) if ch > 1 else ""
             track_xml[k].append(
                 f'<clipitem id="clip-{i}-{k + 1}"><name>{escape(t["name"])}</name><enabled>TRUE</enabled><duration>{f_dur}</duration>{rate}'
                 f'<start>{start}</start><end>{end}</end><in>0</in><out>{end - start}</out>'
-                f'{file_full if k == 0 else f"<file id=\"file-{i}\"/>"}'
+                f'{file_full if k == 0 else file_ref}'
                 f'<sourcetrack><mediatype>audio</mediatype><trackindex>{k + 1}</trackindex></sourcetrack>{links}</clipitem>')
     audio_tracks = "".join(f'<track>{"".join(items)}<enabled>TRUE</enabled><locked>FALSE</locked><outputchannelindex>{k + 1}</outputchannelindex></track>' for k, items in enumerate(track_xml))
+    spans = {(l["t"], l["text"]): l["dur"] for l in plan["labels"] if l["kind"] == "beat"}
     markers = []
     for m in plan["markers"]:
         a = frames(m["t"])
-        b = frames(m["t"] + m["dur"]) if m["dur"] else -1
+        dur = m["dur"] or spans.get((m["t"], m["name"]), 0.0)   # a beat marker spans its beat
+        b = frames(m["t"] + dur) if dur else -1
         markers.append(f'<marker><comment>{escape(_marker_text(m))}</comment><name>{escape(m["name"])}</name><in>{a}</in><out>{b}</out>'
                        f'<pproColor>{PPRO_ARGB.get(m["color"], PPRO_ARGB["white"])}</pproColor></marker>')
     xml = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4">'
@@ -381,64 +562,106 @@ def write_premiere_xml(plan: dict, clips: dict[str, Clip], out: str | Path) -> s
     return str(out)
 
 
+BASIC_TITLE_UID = ".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"
+
+
 def write_fcpxml(plan: dict, clips: dict[str, Clip], out: str | Path, event: str | None = None) -> str:
-    """FCPXML 1.11: the music in the primary storyline, the markers on the music clips."""
-    from fcpxml import write_plan
-    spine = []
+    """FCPXML 1.11. Primary storyline: the music (a gap when there is none), with the markers on it.
+    Connected above it: switched-off Basic Title clips as labels (row 2 the sections, row 1 the storyboard beats)."""
+    from fcpxml import Writer
+
+    class GuideWriter(Writer):
+        title_fx = None
+        n_ts = 0
+
+        def clip_xml(self, item, offset_s, lane=None, children=""):
+            if "label" not in item:
+                return super().clip_xml(item, offset_s, lane, children)
+            if self.title_fx is None:
+                self.title_fx = self._rid()
+                self.res.append(f'<effect id="{self.title_fx}" name="Basic Title" uid={quoteattr(BASIC_TITLE_UID)}/>')
+            self.n_ts += 1
+            ts = f"ts{self.n_ts}"
+            return (f'<title ref="{self.title_fx}" lane="{lane or 1}" offset="{rt(offset_s)}" name={quoteattr(item["label"])} start="3600s" duration="{rt(item["dur"])}" enabled="0">'
+                    f'<text><text-style ref="{ts}">{escape(item["label"])}</text-style></text>'
+                    f'<text-style-def id="{ts}"><text-style font="Helvetica" fontSize="54" fontFace="Regular" fontColor="1 1 1 1" alignment="center"/></text-style-def></title>')
+
+    def fmark(m):
+        if m["kind"] == "cut":
+            label = m["name"]
+        elif m["kind"] == "beat":
+            label = m["name"] + (f" — {m['note']}" if m["note"] else "")
+            label = label if len(label) <= 260 else label[:259].rstrip() + "…"
+        else:
+            label = f'{m["name"]}{(" (" + str(round(m["dur"])) + " s)") if m["dur"] else ""}: {_marker_text(m, 300)}'
+        return {"name": label, "chapter": m["fcp"] == "chapter", "todo": m["fcp"] == "todo"}
+
+    total = plan["total_s"]
     tracks = plan["tracks"]
-    for i, t in enumerate(tracks):
-        t_end = t["at"] + t["dur"]
-        last = i == len(tracks) - 1
-        mk = []
-        for m in plan["markers"]:
-            if t["at"] - 1e-6 <= m["t"] < t_end - 1e-6 or (last and m["t"] >= t_end - 1e-6):
-                rel = min(m["t"] - t["at"], t["dur"] - 1 / 24)
-                label = m["name"] if m["kind"] == "cut" else f'{m["name"]}{(" (" + str(round(m["dur"])) + " s)") if m["dur"] else ""}: {_marker_text(m, 300)}'
-                mk.append({"t": max(0.0, rel), "name": label, "chapter": m["fcp"] == "chapter", "todo": m["fcp"] == "todo"})
-        spine.append({"clip": t["path"], "in": 0.0, "out": t["dur"], "at": t["at"], "dur": t["dur"], "name": t["name"], "role": "music", "markers": mk})
-    fplan = {"clips": {p: c for p, c in clips.items()}, "spine": spine, "connected": [], "name": plan["name"],
-             "event": event or plan["name"], "include_event_clips": False}
-    return write_plan(fplan, str(out))
+    spine = []
+    if tracks:
+        for i, t in enumerate(tracks):
+            t_end = t["at"] + t["dur"]
+            last = i == len(tracks) - 1
+            mk = []
+            for m in plan["markers"]:
+                if t["at"] - 1e-6 <= m["t"] < t_end - 1e-6 or (last and m["t"] >= t_end - 1e-6):
+                    mk.append({"t": max(0.0, min(m["t"] - t["at"], t["dur"] - 1 / 24)), **fmark(m)})
+            spine.append({"clip": t["path"], "in": 0.0, "out": t["dur"], "at": t["at"], "dur": t["dur"], "name": t["name"], "role": "music", "markers": mk})
+    else:
+        spine.append({"gap": True, "at": 0.0, "dur": total, "markers": [{"t": min(m["t"], total - 1 / 24), **fmark(m)} for m in plan["markers"]]})
+    connected = [{"label": l["text"], "at": l["t"], "dur": max(l["dur"], 2 / 24), "lane": l["row"]} for l in plan["labels"] if l["t"] < total - 1 / 24]
+    fplan = {"clips": dict(clips), "spine": spine, "connected": connected, "name": plan["name"], "event": event or plan["name"], "include_event_clips": False}
+    return GuideWriter(fplan).write(str(out))
 
 
-def run(main: str, intro: str | None, storyboard: str | None, out_dir: str, app: str = "both", name: str | None = None) -> dict:
-    """Analyse the music, build the plan and write the files. app: premiere | final-cut | both."""
-    from music import analyse_tracks
+def run(main: str | None, intro: str | None, storyboard: str | None, out_dir: str, app: str = "final-cut", name: str | None = None, shape: str | None = None) -> dict:
+    """Build the guide and write the files. app: final-cut | premiere | both. Without main (track 2) the storyboard alone times it."""
     out = Path(out_dir)
     sb = load_storyboard(storyboard) if storyboard else None
-    title = name or ("SDE Guide" + (f" · {sb['project'].get('client') or sb['project'].get('title')}" if sb and (sb["project"].get("client") or sb["project"].get("title")) else ""))
-    mus = analyse_tracks(intro, main)
-    plan = build_plan(mus, sb, title)
-    clips = {}
-    for t in plan["tracks"]:
-        p = Path(t["path"])
-        c = probe_clip(p, p.parent)
-        if c is None:
-            raise ValueError(f"Cannot read the music file {p}")
-        clips[t["path"]] = c
+    who = (sb["project"].get("client") or sb["project"].get("title")) if sb else ""
+    title = name or ("SDE Guide" + (f" · {who}" if who else ""))
+    app = (app or "final-cut").lower().replace("_", "-")
+    clips: dict[str, Clip] = {}
+    if main:
+        from music import analyse_tracks
+        plan = build_plan(analyse_tracks(intro, main), sb, title, shape)
+        for t in plan["tracks"]:
+            p = Path(t["path"])
+            c = probe_clip(p, p.parent)
+            if c is None:
+                raise ValueError(f"Cannot read the music file {p}")
+            clips[t["path"]] = c
+    elif sb:
+        plan = build_plan_storyboard_only(sb, title)
+    else:
+        raise ValueError("Nothing to build the guide from: give the storyboard export, the music (track 2), or both.")
     files = {"plan": str(out / "sde-markers.json"), "guide": write_guide_md(plan, out / "sde-guide.md")}
-    save_json(files["plan"], plan)
-    app = (app or "both").lower().replace("_", "-")
     if app in ("premiere", "both"):
-        files["premiere"] = write_premiere_xml(plan, clips, out / "SDE Guide.xml")
+        if plan["tracks"]:
+            files["premiere"] = write_premiere_xml(plan, clips, out / "SDE Guide.xml")
+        else:
+            plan["notes"].append("No Premiere file: the Premiere guide needs the music, because its markers sit on the sequence that holds it.")
     if app in ("final-cut", "fcp", "finalcut", "both"):
         files["final_cut"] = write_fcpxml(plan, clips, out / "SDE Guide.fcpxml")
+    save_json(files["plan"], plan)
     plan["files"] = files
     return plan
 
 
 if __name__ == "__main__":
     import argparse
-    ap = argparse.ArgumentParser(description="SDE guide markers from the music and the storyboard. Places no clips.")
-    ap.add_argument("--main", required=True, help="track 2: the story through the outro")
+    ap = argparse.ArgumentParser(description="SDE guide: storyboard beats and the SDE shape as labels and markers. Places no clips.")
+    ap.add_argument("--main", help="track 2: the story through the outro")
     ap.add_argument("--intro", help="track 1: the intro")
     ap.add_argument("--storyboard", help="Buwan Storyboard export (JSON)")
     ap.add_argument("--out", required=True, help="folder for the guide files, e.g. <project>/edit/sde-guide")
-    ap.add_argument("--app", default="both", choices=["premiere", "final-cut", "both"])
+    ap.add_argument("--app", default="final-cut", choices=["final-cut", "premiere", "both"])
+    ap.add_argument("--shape", choices=["wedding", "corporate"], help="default: from the storyboard's shoot type")
     ap.add_argument("--name")
     a = ap.parse_args()
-    p = run(a.main, a.intro, a.storyboard, a.out, a.app, a.name)
-    log(f"{p['name']}: {_mmss(p['total_s'])}, {p['stats']['sections']} section markers, {p['stats']['cut_marks']} cut marks")
+    p = run(a.main, a.intro, a.storyboard, a.out, a.app, a.name, a.shape)
+    log(f"{p['name']}: {_mmss(p['total_s'])}, {p['stats']['sections']} sections, {p['stats']['beat_labels']} beat labels, {p['stats']['cut_marks']} cut marks")
     for n in p["notes"]:
         log(" ", n)
     print(json.dumps(p["files"], indent=1))

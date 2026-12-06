@@ -1,43 +1,48 @@
 ---
 name: markers
-description: SDE guide markers — lays the Buwan SDE shape onto the music the editor picked as named markers (cold open, letter in, peak 1, drop-out, vow hold, peak 2, kiss, final hold, title) for Premiere Pro or Final Cut Pro. Places no clips; the editor cuts by hand. Use when an editor says markers, SDE guide, mark the music, beat markers, or starts an SDE cut.
+description: SDE guide for Final Cut Pro — turns the storyboard into a labeled, empty timeline (one label and marker per storyboard beat, grouped under the SDE sections, on the music's real peaks). Places no clips; the editor cuts, grades and finishes by hand. Use when an editor says markers, SDE guide, storyboard to timeline, mark the music, or starts an SDE cut. Wedding and corporate.
 argument-hint: "[project folder] [track 2 file] [track 1 file]"
 ---
 
-# SDE guide markers
+# SDE guide: the storyboard on the timeline
 
-The SDE is cut by hand. Claude does not place clips. Claude marks the music so the cut has the SDE shape (house rules → "The SDE shape", measured from `reference/sde-reference.html`), and the editor fills it.
+The SDE is cut by hand. Claude places no clips, grades nothing and adds no effects. Claude lays the storyboard onto an empty timeline as labels and markers, and the editor fills it.
 
 ## What you need
 - The project folder.
-- Music track 2 (the story through the outro). Track 1 (the intro) if the film has one.
-- The storyboard export, if there is one: on the Buwan Storyboard page, Export → JSON, saved in the project folder with "storyboard" in the file name. Without it the markers carry the shape only.
-- The editor's app (`${user_config.nle}`): Premiere Pro or Final Cut Pro. Resolve is not covered yet.
+- The storyboard export: on the Buwan Storyboard page, Export → JSON, saved in the project folder with "storyboard" in the file name.
+- The music, when it is downloaded: track 2 (the story through the outro) and track 1 (the intro) if there is one. Without music the guide still works, timed by the storyboard's own lengths; run it again when the music is in.
+- Final Cut Pro is the default. Premiere Pro (`--app premiere`) gets sequence markers and needs the music. Resolve is not covered yet.
 
 ## Run it
-With the Buwan MCP server (preferred): call `sde_markers` with `project_dir`, `main_track`, `intro_track`. Before it, call `project_status` for the project to see where the last editor stopped.
+With the Buwan MCP server (preferred): call `sde_markers` with `project_dir`, and `main_track` / `intro_track` when there is music. Before it, call `project_status` for the project to see where the last editor stopped.
 
-Without the server: `node "${CLAUDE_PLUGIN_ROOT}/scripts/assemble.js" markers <project> --main <track 2> [--intro <track 1>] [--storyboard <file>] --app <premiere|final-cut>`
+Without the server: `node "${CLAUDE_PLUGIN_ROOT}/scripts/assemble.js" markers <project> [--main <track 2>] [--intro <track 1>] [--storyboard <file>] [--app final-cut|premiere|both] [--shape wedding|corporate]`
 
-It writes `edit/sde-guide/`:
-- `SDE Guide.xml` (Premiere Pro) or `SDE Guide.fcpxml` (Final Cut Pro)
-- `sde-guide.md` — every section with its timecode, what goes there, and the storyboard beats that belong to it
-- `sde-markers.json` — the same as data
+It writes `edit/sde-guide/`: `SDE Guide.fcpxml`, `sde-guide.md` (every section and beat with its time and note), `sde-markers.json`.
+
+## Two shapes, picked from the storyboard's shoot type
+- **Wedding**: cold open, letter in, peak 1, drop-out, letter with the ceremony as punctuation, build 2, reactions, vow hold, climb, peak 2, kiss, resolve, final hold, title, logo (house rules → "The SDE shape").
+- **Corporate**: cold open and hook burst on the intro track (title on the first hit, arrivals, poses, shoutouts), first voice as track 2 starts, welcome and soundbites, keynote hold, reactions, program and together, climb, energy peak, the shout on the peak, closing line, final hold, tagline card, logo.
+
+Peaks come from the song. Section starts land on bars. Each storyboard beat gets a share of its section by its planned length.
 
 ## Tell the editor, in this order
-1. **The warnings.** They say when the song does not fit the shape: under 2:30, no room for a second peak, loud music under the vow, peak 2 too slow for 15 cuts in 30 s, or a tempo that does not match the storyboard's song. A warning is a reason to pick another track or to cut that part by ear. Never hide one.
-2. **The sections**, as a short table: time, marker, length.
-3. **The import step.**
-   - Premiere Pro: File → Import → `SDE Guide.xml`. A sequence named "SDE Guide" opens with the music on A1/A2 and the markers on the timeline ruler. Cut in that sequence.
-   - Final Cut Pro: File → Import → XML → `SDE Guide.fcpxml`. The project has the music in the primary storyline and the markers on the music. Connect video above it (Q); do not replace the music clips, the markers live on them. Section markers are chapter markers (orange), the kiss, letter in, title and logo are to-do markers (red), cut points are standard markers (blue).
+1. **The warnings.** Song too short for the shape, no room for a second peak, loud music under the held speech, a peak too slow for 15 cuts in 30 s, a tempo that does not match the storyboard's song, or "no music: timed by the storyboard". Never hide one.
+2. **The sections and beats**, as a short table: time, length, name.
+3. **The import step** for Final Cut Pro: File → Import → XML → `SDE Guide.fcpxml`. Open the project "SDE Guide · <client>".
 
-## Reading the markers
-- **Section markers** name the part and say what goes there. In Premiere they span the whole section.
-- **Cut marks** (`cut 2`, `cut 3`, `open shot 2`, `slow shot 2`, `vow shot 2`) are suggested cut points on the beat: about 3 s in the cold open, 2.2 s in peak 1, 2.4 s in build 2, 3.5 s in the vow hold, 1.5 s in peak 2. Everywhere else, cut to the speech.
-- **KISS** sits on peak 2, even when that is out of order.
-- **FINAL HOLD** is one shot to the end; TITLE and LOGO END CARD sit over it.
+## What the editor sees in Final Cut Pro
+- **Primary storyline**: the music (two clips when there is an intro track). With no music it is one gap; drop the music under it later or run the guide again.
+- **Row 2 labels**: one switched-off title clip per section, as long as the section (HOOK BURST, KEYNOTE HOLD, ENERGY PEAK…).
+- **Row 1 labels**: one switched-off title clip per storyboard beat, numbered as in the storyboard (`04 Arrivals at the door…`).
+- The labels are disabled clips, so they never show in the picture or the export. Delete a label when its beat is cut, or leave them.
+- **Markers** on the primary clip carry the same names, so the Timeline Index (Tags) lists the whole film: sections are chapter markers, must-have beats are to-do markers, other beats and cut points are standard markers. Tick a to-do marker when the beat is in.
+- **Cut marks** (`cut 2`, `cut 3`, `open shot 2`, `hold shot 2`) are suggested cut points on the beat in the burst and held sections. Everywhere else, cut to the speech.
+
+Connect footage above the primary storyline (Q). Do not insert into or replace the primary clips: the labels and markers are attached to them.
 
 ## After
-- `log_activity` with step `SDE markers`: which tracks, the warnings, what is next.
-- New music or a changed storyboard: run it again. It overwrites `edit/sde-guide/`; import the new file and delete the old sequence or project.
+- `log_activity` with step `SDE markers`: which storyboard and tracks, the warnings, what is next.
+- New music, a new cut-off or a changed storyboard: export the storyboard again and run it again. It overwrites `edit/sde-guide/`; import the new file as a new project and copy your clips across, or keep cutting in the old one and use `sde-guide.md` as the reference.
 - When the cut is done: `/buwan:proof-gate <edl> --mode sde`.

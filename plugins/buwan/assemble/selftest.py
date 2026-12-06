@@ -207,9 +207,9 @@ def run_selftest(out: Path):
     gate = subprocess.run(["node", str(Path(__file__).parent.parent / "scripts" / "proof-gate.js"), str(proj / "edit" / "sde-cut_v1.edl"), "--mode", "sde"], capture_output=True, text=True)
     log("CHECK sde gate:\n" + "\n".join(l for l in gate.stdout.splitlines() if "PASS" in l or "FAIL" in l or "WARN" in l))
     # SDE guide markers: the shape on the music, no clips placed
-    run("markers", str(proj), "--intro", str(out / "music" / "01_intro.wav"), "--main", str(out / "music" / "02_story.wav"))
+    run("markers", str(proj), "--intro", str(out / "music" / "01_intro.wav"), "--main", str(out / "music" / "02_story.wav"), "--app", "both")
     mk = json.load(open(proj / "edit" / "sde-guide" / "sde-markers.json"))
-    codes = [m["code"] for m in mk["markers"] if m["kind"] != "cut"]
+    codes = [m["code"] for m in mk["markers"] if m["kind"] in ("section", "point")]
     times = [m["t"] for m in mk["markers"]]
     xml.dom.minidom.parse(str(proj / "edit" / "sde-guide" / "SDE Guide.xml"))
     g = proj / "edit" / "sde-guide" / "SDE Guide.fcpxml"
