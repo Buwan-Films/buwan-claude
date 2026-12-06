@@ -1,0 +1,278 @@
+"""Buwan MCP server: the studio's shared tools for every editor's Claude.
+
+  sde_markers      the SDE shape as markers on the music (no clips placed) for Premiere Pro or Final Cut Pro
+  get_storyboard   a project's Buwan Storyboard export: beats in order, the music picked, what is still open
+  get_brand_kit    palette, fonts, logo, looks, audio and timeline specs (one source for every editor)
+  log_activity     one line in the shared Edit Log (Notion), so the next editor's Claude knows what happened
+  project_status   the latest Edit Log lines for a project, or across all projects
+  studio_info      plugin version, this editor's settings, the reference pages
+
+Runs over stdio. Never print to stdout here: it is the protocol channel. Use log() (stderr).
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent  # plugins/buwan
+sys.path.insert(0, str(ROOT / "assemble"))
+
+try:  # mcp 2.x
+    from mcp.server.mcpserver import MCPServer as _Server  # noqa: E402
+except ImportError:  # mcp 1.x
+    from mcp.server.fastmcp import FastMCP as _Server  # noqa: E402
+
+mcp = _Server("buwan")
+
+
+def _env(*names: str, default: str = "") -> str:
+    for n in names:
+        v = os.environ.get(n, "")
+        if v and not v.startswith("${"):  # an unfilled ${user_config.x} placeholder counts as empty
+            return v.strip()
+    return default
+
+
+def _editor() -> str:
+    return _env("BUWAN_EDITOR", "CLAUDE_PLUGIN_OPTION_EDITOR_NAME", default="")
+
+
+def _nle() -> str:
+    v = _env("BUWAN_NLE", "CLAUDE_PLUGIN_OPTION_NLE", default="premiere").lower()
+    return {"final cut": "final-cut", "fcp": "final-cut", "finalcut": "final-cut", "premiere pro": "premiere"}.get(v, v)
+
+
+def _studio() -> dict:
+    return json.loads((ROOT / "kit" / "studio.json").read_text(encoding="utf-8"))
+
+
+def _plugin() -> dict:
+    return json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+
+
+# ---------- SDE markers ----------
+@mcp.tool()
+def sde_markers(project_dir: str, main_track: str, intro_track: str = "", storyboard: str = "", app: str = "") -> dict:
+    """Build the SDE guide: the Buwan SDE shape as named markers on the music the editor picked. Places NO clips;
+    the editor cuts by hand against the markers.
+
+    project_dir: the project folder. Files go to <project_dir>/edit/sde-guide/.
+    main_track: music track 2 (the story through the outro), full path. intro_track: music track 1, optional.
+    storyboard: a Buwan Storyboard export (JSON). Empty = the newest one found in the project folder.
+    app: 'premiere' or 'final-cut'. Empty = this editor's app from the plugin settings.
+
+    Returns the section markers with timecodes, warnings about how the song fits the shape, and the file to import:
+    Premiere Pro: File > Import > 'SDE Guide.xml'. Final Cut Pro: File > Import > XML > 'SDE Guide.fcpxml'.
+    Read the warnings to the editor before they import. Takes about half a minute on a 5 minute track.
+    """
+    import markers
+    proj = Path(project_dir).expanduser()
+    if not proj.is_dir():
+        return {"error": f"Project folder not found: {proj}"}
+    for label, p in (("main_track", main_track), ("intro_track", intro_track), ("storyboard", storyboard)):
+        if p and not Path(p).expanduser().is_file():
+            return {"error": f"{label} not found: {p}"}
+    which = (app or _nle()).lower().replace("_", "-")
+    if which == "resolve":
+        return {"error": "SDE markers are written for Premiere Pro and Final Cut Pro only for now. Pass app='premiere' or app='final-cut'."}
+    if which not in ("premiere", "final-cut", "both"):
+        which = "premiere"
+    sb = str(Path(storyboard).expanduser()) if storyboard else markers.find_storyboard(proj)
+    try:
+        plan = markers.run(str(Path(main_track).expanduser()), str(Path(intro_track).expanduser()) if intro_track else None, sb, str(proj / "edit" / "sde-guide"), which)
+    except Exception as e:  # unreadable audio, a storyboard that is not an export, ffmpeg missing
+        return {"error": f"{type(e).__name__}: {e}"}
+    return {
+        "name": plan["name"], "length": markers._mmss(plan["total_s"]), "app": which, "storyboard_used": sb or "none found: the markers carry the shape only",
+        "import": plan["files"].get("premiere") or plan["files"].get("final_cut"), "files": plan["files"], "warnings": plan["notes"], "stats": plan["stats"],
+        "sections": [{"at": markers._mmss(m["t"]), "tc": m["tc"], "seconds": round(m["dur"]) if m["dur"] else None, "marker": m["name"], "storyboard_beats": len(m["storyboard"])}
+                     for m in plan["markers"] if m["kind"] != "cut"],
+        "next": "Tell the editor the warnings, then the import step. After they import, call log_activity with step 'SDE markers'.",
+    }
+
+
+# ---------- storyboard ----------
+@mcp.tool()
+def get_storyboard(project_dir: str = "", path: str = "") -> dict:
+    """Read a Buwan Storyboard export (the Storyboard page's Export > JSON, saved in the project folder).
+
+    Give project_dir (the newest export in it is used) or the file's path. Returns the project details, the two music
+    tracks picked, the beats in order (deleted ones left out), and what is still open (no music, unapproved beats).
+    """
+    import markers
+    f = path or (markers.find_storyboard(project_dir) if project_dir else None)
+    if not f or not Path(f).expanduser().is_file():
+        return {"error": "No storyboard export found. On the Buwan Storyboard page use Export > JSON and save the file in the project folder (its name must contain 'storyboard')."}
+    try:
+        sb = markers.load_storyboard(Path(f).expanduser())
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+    proj, beats = sb["project"], sb["beats"]
+    music = proj.get("music") or {}
+    open_items = []
+    for key, label in (("t1", "track 1 (intro)"), ("t2", "track 2 (story)")):
+        if not (music.get(key) or {}).get("name"):
+            open_items.append(f"No song picked for {label}.")
+    not_ok = sum(1 for b in beats if not b.get("ok"))
+    if not_ok:
+        open_items.append(f"{not_ok} of {len(beats)} beats are not approved yet.")
+    return {
+        "file": str(f), "exported_by": sb.get("by", ""), "exported_at": sb.get("at", ""),
+        "project": {k: proj.get(k, "") for k in ("title", "client", "type", "film", "date", "venue", "brief")},
+        "music": {"track_1_intro": music.get("t1") or {}, "track_2_story": music.get("t2") or {}},
+        "beats": [{"n": i + 1, "kind": b.get("kind", ""), "story": b.get("story", ""), "speaker": b.get("speaker", ""), "words": b.get("words", ""), "tc": b.get("tc", ""),
+                   "shot": b.get("shot", ""), "pace": b.get("pace", ""), "must": bool(b.get("must")), "approved": bool(b.get("ok")),
+                   **({"card": b.get("tpl"), "text": (b.get("slots") or {}).get("main", "")} if b.get("kind") == "card" else {})} for i, b in enumerate(beats)],
+        "open": open_items,
+    }
+
+
+# ---------- brand ----------
+@mcp.tool()
+def get_brand_kit(shoot_type: str = "wedding") -> dict:
+    """The Buwan brand kit: palette, fonts, logo, looks (LUTs), audio and timeline specs, with full file paths on this
+    machine. shoot_type: wedding, prenup, corporate or commercial (corporate and commercial drop the script face).
+    Use it before making any title, caption, graphic or page for the studio."""
+    kit = json.loads((ROOT / "kit" / "brand.json").read_text(encoding="utf-8"))
+    st = shoot_type.lower().strip()
+    kit["for_this_shoot"] = {"shoot_type": st, **kit["by_shoot_type"].get(st, kit["by_shoot_type"]["wedding"])}
+    for f in kit["fonts"].values():
+        f["paths"] = [str(ROOT / "kit" / "fonts" / n) for n in f.pop("files")]
+    if not kit["for_this_shoot"]["accent_script"]:
+        kit["fonts"]["accent"]["use"] = "NOT for this shoot type"
+    kit["logo"]["paths"] = [str(ROOT / "kit" / "logo" / n) for n in kit["logo"].pop("files")]
+    kit["looks"]["paths"] = {k: str(ROOT / "kit" / "luts" / v) for k, v in kit["looks"].items() if str(v).endswith(".cube")}
+    kit["components"] = str(ROOT / "reference" / "video-kit.html")
+    return kit
+
+
+# ---------- edit log (Notion + a local copy in the project) ----------
+def _notion(method: str, path: str, body: dict | None = None) -> dict:
+    token = _env("BUWAN_NOTION_TOKEN", "CLAUDE_PLUGIN_OPTION_NOTION_TOKEN", "NOTION_TOKEN")
+    if not token:
+        raise RuntimeError("no Notion token (plugin setting 'Notion token' is empty)")
+    cfg = _studio()["notion"]
+    req = urllib.request.Request("https://api.notion.com/v1" + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": f"Bearer {token}", "Notion-Version": cfg["api_version"], "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")[:300]
+        hint = " Share the Edit Log database with the integration (database > ... > Connections)." if e.code in (403, 404) else ""
+        raise RuntimeError(f"Notion {e.code}: {detail}{hint}") from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Notion not reachable: {e.reason}") from None
+
+
+def _txt(s: str) -> list[dict]:
+    s = s or ""
+    return [{"type": "text", "text": {"content": s[i:i + 1900]}} for i in range(0, len(s), 1900)][:20] or []
+
+
+def _plain(prop: dict) -> str:
+    if not prop:
+        return ""
+    t = prop.get("type")
+    if t in ("title", "rich_text"):
+        return "".join(x.get("plain_text", "") for x in prop.get(t, []))
+    if t == "select":
+        return (prop.get("select") or {}).get("name", "")
+    if t == "created_time":
+        return prop.get("created_time", "")
+    return ""
+
+
+def _local_log(project_dir: str) -> Path | None:
+    p = Path(project_dir).expanduser() if project_dir else None
+    return (p / "edit" / "activity-log.jsonl") if p and p.is_dir() else None
+
+
+@mcp.tool()
+def log_activity(project: str, step: str, notes: str, status: str = "Done", project_dir: str = "") -> dict:
+    """Write one line to the studio's shared Edit Log so every editor's Claude knows what happened on a project.
+    Call it when a pipeline step finishes, when work stops for the day, or when something blocks.
+
+    project: the project folder NAME (e.g. '2026-12-14_Juannie-Christian_wedding'), the same for every editor.
+    step: Intake, Basics, Multicam, Story-Lock, SDE markers, Rough cut, Audio, Grade, Graphics, SFX, Review, Export, Delivered or Note.
+    notes: what was done, what is next, anything the next editor must know. Plain sentences.
+    status: Done, In progress, Blocked or Handoff.
+    project_dir: the project folder's full path, if known; a copy of the line is kept in <project_dir>/edit/activity-log.jsonl.
+    """
+    cfg = _studio()["notion"]
+    pick = lambda v, opts, default: next((o for o in opts if o.lower() == (v or "").strip().lower()), default)
+    step, status = pick(step, cfg["steps"], "Note"), pick(status, cfg["statuses"], "Done")
+    editor, app = _editor() or "unknown editor", cfg["apps"].get(_nle(), "")
+    now = datetime.now(timezone.utc).astimezone()
+    entry = {"at": now.isoformat(timespec="seconds"), "project": project.strip(), "editor": editor, "app": app, "step": step, "status": status, "notes": notes.strip()}
+    out: dict = {"entry": entry}
+    lf = _local_log(project_dir)
+    if lf:
+        lf.parent.mkdir(parents=True, exist_ok=True)
+        with lf.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        out["local_copy"] = str(lf)
+    props = {"Entry": {"title": _txt(f"{project.strip()} · {step} · {editor}")}, "Project": {"rich_text": _txt(project.strip())}, "Editor": {"rich_text": _txt(editor)},
+             "Step": {"select": {"name": step}}, "Status": {"select": {"name": status}}, "Notes": {"rich_text": _txt(notes.strip())}}
+    if app:
+        props["App"] = {"select": {"name": app}}
+    try:
+        page = _notion("POST", "/pages", {"parent": {"database_id": cfg["edit_log_database_id"]}, "properties": props})
+        out["notion"] = "saved"
+        out["url"] = page.get("url", "")
+    except RuntimeError as e:
+        out["notion"] = f"NOT saved to the shared log: {e}"
+        out["tell_the_editor"] = "The shared Edit Log was not updated" + (", only the copy in the project folder." if lf else " and no local copy was written (no project_dir).")
+    return out
+
+
+@mcp.tool()
+def project_status(project: str = "", limit: int = 10, project_dir: str = "") -> dict:
+    """The latest lines of the studio's shared Edit Log. Call it at the start of work on a project to see where the
+    last editor stopped. project: the project folder name (part of it is enough). Empty = the latest lines across all
+    projects. If Notion cannot be reached, falls back to the copy in <project_dir>/edit/activity-log.jsonl."""
+    cfg = _studio()["notion"]
+    limit = max(1, min(int(limit or 10), 50))
+    body: dict = {"page_size": limit, "sorts": [{"timestamp": "created_time", "direction": "descending"}]}
+    if project.strip():
+        body["filter"] = {"property": "Project", "rich_text": {"contains": project.strip()}}
+    try:
+        res = _notion("POST", f"/databases/{cfg['edit_log_database_id']}/query", body)
+        rows = [{"at": _plain(p["properties"].get("Logged")) or p.get("created_time", ""), "project": _plain(p["properties"].get("Project")), "editor": _plain(p["properties"].get("Editor")),
+                 "app": _plain(p["properties"].get("App")), "step": _plain(p["properties"].get("Step")), "status": _plain(p["properties"].get("Status")),
+                 "notes": _plain(p["properties"].get("Notes"))} for p in res.get("results", [])]
+        return {"source": "shared Edit Log (Notion)", "log": cfg["edit_log_url"], "entries": rows, "note": "" if rows else "No entries yet for this project."}
+    except RuntimeError as e:
+        lf = _local_log(project_dir)
+        rows = []
+        if lf and lf.is_file():
+            for line in lf.read_text(encoding="utf-8").splitlines()[-limit:]:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+        return {"source": "local copy only (this machine)", "problem": str(e), "entries": rows[::-1],
+                "tell_the_editor": "The shared Edit Log could not be read, so work by other editors is not shown."}
+
+
+# ---------- studio ----------
+@mcp.tool()
+def studio_info() -> dict:
+    """Which Buwan plugin version this machine runs, this editor's settings, and the studio's reference pages.
+    The rules come from the GitHub repo Buwan-Films/buwan-claude; an editor updates with
+    '/plugin marketplace update buwan-films' and a restart of Claude Code."""
+    pl = _plugin()
+    token = bool(_env("BUWAN_NOTION_TOKEN", "CLAUDE_PLUGIN_OPTION_NOTION_TOKEN", "NOTION_TOKEN"))
+    return {"plugin": pl["name"], "version": pl["version"], "repository": pl.get("repository", ""), "update": "/plugin marketplace update buwan-films, then restart Claude Code",
+            "editor": _editor() or "(not set: set 'Editor name' in the plugin settings)", "app": _nle(), "edit_log": _studio()["notion"]["edit_log_url"],
+            "notion_token": "set" if token else "NOT set: log_activity keeps only a local copy until the plugin setting 'Notion token' is filled",
+            "reference_pages": {p.stem: str(p) for p in sorted((ROOT / "reference").glob("*.html"))}}
+
+
+if __name__ == "__main__":
+    mcp.run()

@@ -1,0 +1,11 @@
+{
+ "v": 1,
+ "notion": {
+  "edit_log_database_id": "42e59f77b8ac81648807fbd58e62dbb4",
+  "edit_log_url": "https://app.notion.com/p/42e59f77b8ac81648807fbd58e62dbb4",
+  "api_version": "2022-06-28",
+  "steps": ["Intake", "Basics", "Multicam", "Story-Lock", "SDE markers", "Rough cut", "Audio", "Grade", "Graphics", "SFX", "Review", "Export", "Delivered", "Note"],
+  "statuses": ["Done", "In progress", "Blocked", "Handoff"],
+  "apps": {"premiere": "Premiere Pro", "final-cut": "Final Cut Pro", "resolve": "DaVinci Resolve"}
+ }
+}

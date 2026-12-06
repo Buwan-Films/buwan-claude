@@ -1,5 +1,23 @@
 # Changelog
 
+## buwan 1.20.0 — 2026-12-06  (/plugin marketplace update buwan-films, /buwan:setup-kit, restart Claude Code)
+**The SDE is cut by hand, to markers. And a Buwan MCP server.**
+- New `/buwan:markers` and engine command `assemble.js markers`: the SDE shape laid onto the music the editor picked, as named markers. No clips are placed.
+  - Sections: cold open, letter in, peak 1, drop-out, letter with the ceremony as punctuation, build 2, reactions, vow hold, climb, peak 2, kiss, resolve, final hold, title, logo end card.
+  - Peaks come from the song (loudest 30 s windows), never from the reference film's timestamps. Section starts snap to bars.
+  - Cut marks on the beat where the shape has a cut rate: about 3 s in the cold open, 2.2 s in peak 1, 2.4 s in build 2, 3.5 s in the vow hold, 1.5 s in peak 2.
+  - With a Buwan Storyboard export (JSON) in the project folder, each section lists the storyboard beats that belong to it.
+  - Warnings when the song does not fit: under 2:30, no room for a second peak, loud music under the vow, fewer than 15 cuts in 30 s at peak 2, final hold under 20 s, tempo different from the storyboard's song.
+  - Output in `edit/sde-guide/`: `SDE Guide.xml` (Premiere Pro: a sequence with the music and sequence markers), `SDE Guide.fcpxml` (Final Cut Pro: the music in the primary storyline, markers on the music; valid against Apple's DTD), `sde-guide.md`, `sde-markers.json`. Resolve: not yet.
+- `/buwan:sde`: the rough-cut stage is now "by hand, to the guide markers". The built SDE Cut (`assemble.js build`) stays, on request only.
+- New **Buwan MCP server** in the `buwan` plugin (`mcp/server.py`), six tools: `sde_markers`, `get_storyboard`, `get_brand_kit`, `log_activity`, `project_status`, `studio_info`.
+  - `log_activity` / `project_status` write and read the shared Edit Log in Notion ("Buwan Films — Edit Log"), so every editor's Claude knows where a project stands. A copy of each line is kept in `<project>/edit/activity-log.jsonl`. With no token or no internet the local copy is used and Claude says so.
+  - New plugin setting **Notion token** (kept in the system keychain, never in the repo).
+  - `get_brand_kit` reads the new `kit/brand.json` (palette, fonts, logo, looks, audio and timeline specs, per shoot type).
+- Setup after updating: `/buwan:setup-kit` (installs the `mcp` Python package into `~/.buwan/venv`), then restart Claude Code. Works with mcp 1.x and 2.x.
+- Self-test covers the markers (section order, files well-formed, FCPXML DTD-valid).
+- Not yet checked in the apps themselves: import `SDE Guide.xml` into Premiere Pro and `SDE Guide.fcpxml` into Final Cut Pro on the selftest project once, and confirm the markers, their colours and the music land as described.
+
 ## Docs — 2026-11-17
 - Wedding Film Playbook and Premiere Runbook brought up to date with the current flow:
   - studio camera names and folders, including 5-BTS

@@ -206,6 +206,19 @@ def run_selftest(out: Path):
     ok &= plan["stats"]["broll_shots"] > 10
     gate = subprocess.run(["node", str(Path(__file__).parent.parent / "scripts" / "proof-gate.js"), str(proj / "edit" / "sde-cut_v1.edl"), "--mode", "sde"], capture_output=True, text=True)
     log("CHECK sde gate:\n" + "\n".join(l for l in gate.stdout.splitlines() if "PASS" in l or "FAIL" in l or "WARN" in l))
+    # SDE guide markers: the shape on the music, no clips placed
+    run("markers", str(proj), "--intro", str(out / "music" / "01_intro.wav"), "--main", str(out / "music" / "02_story.wav"))
+    mk = json.load(open(proj / "edit" / "sde-guide" / "sde-markers.json"))
+    codes = [m["code"] for m in mk["markers"] if m["kind"] != "cut"]
+    times = [m["t"] for m in mk["markers"]]
+    xml.dom.minidom.parse(str(proj / "edit" / "sde-guide" / "SDE Guide.xml"))
+    g = proj / "edit" / "sde-guide" / "SDE Guide.fcpxml"
+    xml.dom.minidom.parse(str(g))
+    g_valid = True
+    if shutil.which("xmllint") and os.path.exists(dtd):
+        g_valid = subprocess.run(["xmllint", "--noout", "--dtdvalid", dtd, str(g)], capture_output=True, text=True).returncode == 0
+    log(f"CHECK markers: {mk['stats']}  sections={codes}  fcpxml valid={g_valid}")
+    ok &= g_valid and times == sorted(times) and max(times) < mk["total_s"] and codes.index("PEAK1") < codes.index("VOW") < codes.index("PEAK2") < codes.index("HOLD") < codes.index("LOGO")
     log("SELFTEST " + ("PASS" if ok else "FAIL") + f"\nImport to verify in Final Cut: {proj / 'edit'}")
     return ok
 
