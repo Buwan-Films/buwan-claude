@@ -1,5 +1,14 @@
 # Changelog
 
+## buwan 1.22.0 — 2026-12-07  (/plugin marketplace update buwan-films, restart Claude Code)
+
+Films longer than their two songs (corporate films with many speakers).
+
+- **Film length.** Set `project.length` in the storyboard export (e.g. `"9:00"`), or pass `length` to `sde_markers` / `--length` to `assemble.js markers`. When the intro cut plus track 2 is shorter than that, a stretch of whole bars from the body of track 2 (before its climb) is repeated until the film is that long. The song still starts and ends as written, so the peak, the shout and the ending stay on the song's own finale. Seams sit on downbeats with a 40 ms crossfade.
+- Every repeat point is a to-do marker, `MUSIC REPEAT 1…n`, with a note to listen across it. Not verified by ear on real songs: the repeat is chosen by bar count and level only, not by harmony.
+- **Sections follow the storyboard's speech lengths.** When speech beats carry a `dur`, each middle section takes the room its beats ask for, so eight 30 s speakers get about four minutes of KEYNOTE HOLD with one label each. Storyboards without speech lengths keep the fixed proportions.
+- No hold-shot cut marks through a KEYNOTE / VOW section longer than 90 s; the speaker labels mark it instead.
+
 ## buwan 1.21.0 — 2026-12-06  (/plugin marketplace update buwan-films, restart Claude Code)
 **The storyboard on the Final Cut timeline. Corporate shape.**
 - `/buwan:markers` now turns the storyboard into a labeled, empty Final Cut Pro timeline. Nothing else is done for the editor: no clips, no grade, no effects.

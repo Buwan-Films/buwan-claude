@@ -58,7 +58,7 @@ def _plugin() -> dict:
 # ---------- SDE markers ----------
 @mcp.tool()
 def sde_markers(project_dir: str, main_track: str = "", intro_track: str = "", storyboard: str = "", app: str = "", shape: str = "",
-                intro_seconds: float = 0, intro_from: float = 0) -> dict:
+                intro_seconds: float = 0, intro_from: float = 0, length: str = "") -> dict:
     """Storyboard -> a Final Cut Pro project with the music joined and the markers on it. Places NO clips; the editor
     cuts, grades and finishes by hand.
 
@@ -69,6 +69,9 @@ def sde_markers(project_dir: str, main_track: str = "", intro_track: str = "", s
       for files named after the storyboard's two songs.
     intro_seconds: how long the intro runs. 0 = the storyboard's beats before the switch to track 2.
     intro_from: where in track 1 the intro starts, in seconds. 0 = the song's own opening.
+    length: the film length wanted, e.g. '9:00'. Empty = the storyboard's own (project.length), else the two songs as
+      they are. When the songs are shorter, a stretch of whole bars from the body of track 2 is repeated to reach it;
+      each repeat point gets a 'MUSIC REPEAT' marker the editor should listen across.
     app: 'final-cut' or 'premiere'. Empty = this editor's app from the plugin settings.
     shape: 'wedding' or 'corporate'. Empty = from the storyboard's shoot type.
 
@@ -114,7 +117,7 @@ def sde_markers(project_dir: str, main_track: str = "", intro_track: str = "", s
     if not sb and not main:
         return {"error": "Nothing to build from. Save the storyboard export (Buwan Storyboard page > Export > JSON) in the project folder with 'storyboard' in its name, or put the music in <project>/music."}
     try:
-        plan = markers.run(main, intro if main else None, sb, str(proj / "edit" / "sde-guide"), which, None, shape or None, intro_seconds or None, intro_from or 0.0)
+        plan = markers.run(main, intro if main else None, sb, str(proj / "edit" / "sde-guide"), which, None, shape or None, intro_seconds or None, intro_from or 0.0, length or None)
     except Exception as e:  # unreadable audio, a storyboard that is not an export, ffmpeg missing
         return {"error": f"{type(e).__name__}: {e}"}
     j = plan.get("music_join")
@@ -122,6 +125,7 @@ def sde_markers(project_dir: str, main_track: str = "", intro_track: str = "", s
         "name": plan["name"], "shape": plan["shape"], "timed_by": plan["timed_by"], "length": markers._mmss(plan["total_s"]), "app": which,
         "storyboard_used": sb or "none found: the guide carries the shape only",
         "music": {"track_1": intro if main else None, "track_2": main, "joined_file": j["bed"] if j else None,
+                  "extended": plan["music_extend"]["note"] if plan.get("music_extend") else None,
                   "intro": f"track 1 from {markers._mmss(j['intro_from'])} to {markers._mmss(j['intro_to'])} ({j['intro_len']:.0f} s)" if j else None, "note": music_note},
         "wanted": wanted,
         "import": plan["files"].get("final_cut") or plan["files"].get("premiere"), "files": plan["files"], "warnings": ([music_note] if music_note else []) + plan["notes"], "stats": plan["stats"],

@@ -21,12 +21,14 @@ Storyboard in, Final Cut Pro project out: the two chosen songs joined into one m
 ## Run it
 With the Buwan MCP server (preferred): call `sde_markers` with `project_dir` only. It finds the storyboard and the music by itself. Before it, call `project_status` for the project to see where the last editor stopped.
 
-Without the server: `node "${CLAUDE_PLUGIN_ROOT}/scripts/assemble.js" markers <project>` (options: `--main <track 2>` `--intro <track 1>` `--storyboard <file>` `--intro-seconds <n>` `--intro-from <n>` `--app final-cut|premiere|both` `--shape wedding|corporate` `--no-music`)
+Without the server: `node "${CLAUDE_PLUGIN_ROOT}/scripts/assemble.js" markers <project>` (options: `--main <track 2>` `--intro <track 1>` `--storyboard <file>` `--intro-seconds <n>` `--intro-from <n>` `--length 9:00` `--app final-cut|premiere|both` `--shape wedding|corporate` `--no-music`)
 
 It writes `edit/sde-guide/`:
 - `SDE Music.wav` — the two songs joined. Track 1 runs for the storyboard's intro length (the beats before the switch to track 2), from the song's own opening, and ends on a downbeat whose last hit rings out as track 2 comes in from its beginning. 48 kHz stereo. The downloaded songs are never changed.
 - `SDE Guide.fcpxml` — the project.
 - `sde-guide.md` — every section and beat with its time and note. `sde-markers.json` — the same as data.
+
+A film longer than its two songs (a corporate film with many speakers, 8 to 10 minutes): set the length in the storyboard export (`project.length`, e.g. `"9:00"`) or pass `length`. The tool repeats a stretch of whole bars from the body of track 2, before its climb, until the film is that long; the song still starts and ends as written. Every repeat point is a to-do marker named `MUSIC REPEAT`: tell the editor to listen across each one and cover it with a speech line or a 1 s crossfade if the join is heard. When the storyboard gives its speech beats a length (`dur`), the sections take the room those beats ask for, so eight 30 s speakers get about four minutes of KEYNOTE HOLD, one label each.
 
 The intro too short, too long or starting in the wrong place? Run again with `intro_seconds` or `intro_from` (seconds into track 1).
 
