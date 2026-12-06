@@ -219,6 +219,12 @@ def run_selftest(out: Path):
         g_valid = subprocess.run(["xmllint", "--noout", "--dtdvalid", dtd, str(g)], capture_output=True, text=True).returncode == 0
     log(f"CHECK markers: {mk['stats']}  sections={codes}  fcpxml valid={g_valid}")
     ok &= g_valid and times == sorted(times) and max(times) < mk["total_s"] and codes.index("PEAK1") < codes.index("VOW") < codes.index("PEAK2") < codes.index("HOLD") < codes.index("LOGO")
+    # a film longer than its two songs: track 2 is repeated in its body
+    run("markers", str(proj), "--intro", str(out / "music" / "01_intro.wav"), "--main", str(out / "music" / "02_story.wav"), "--length", "5:00", "--out", str(proj / "edit" / "sde-guide-long"))
+    lg = json.load(open(proj / "edit" / "sde-guide-long" / "sde-markers.json"))
+    reps = [m for m in lg["markers"] if m["code"] == "MUSIC"]
+    log(f"CHECK markers --length 5:00: {lg['total_s']:.0f}s, {len(reps)} repeat points")
+    ok &= 255 <= lg["total_s"] <= 345 and len(reps) >= 1
     log("SELFTEST " + ("PASS" if ok else "FAIL") + f"\nImport to verify in Final Cut: {proj / 'edit'}")
     return ok
 

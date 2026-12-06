@@ -585,7 +585,7 @@ def cmd_markers(a):
             log(f"music found: track 1 = {Path(intro).name if intro else 'none'}, track 2 = {Path(main).name}")
         else:
             log(f"no music found in {', '.join(found['looked_in']) or proj}: the storyboard alone times the guide. Wanted: {found['want']}")
-    plan = markers.run(main, intro, sb, a.out or str(proj / "edit" / "sde-guide"), a.app, a.name, a.shape, a.intro_seconds, a.intro_from)
+    plan = markers.run(main, intro, sb, a.out or str(proj / "edit" / "sde-guide"), a.app, a.name, a.shape, a.intro_seconds, a.intro_from, a.length)
     log(f"{plan['name']} ({plan['shape']}, timed by the {plan['timed_by']}): {plan['total_s']:.0f}s, {plan['stats']['sections']} sections, {plan['stats']['beat_labels']} beat labels, {plan['stats']['cut_marks']} cut marks" + ("" if sb else " (no storyboard found: the guide carries the shape only)"))
     for n in plan["notes"]:
         log(" ", n)
@@ -659,6 +659,7 @@ def main():
     s.add_argument("--storyboard", help="Buwan Storyboard export (JSON); default: the newest *storyboard*.json in the project"); s.add_argument("--app", default="final-cut", choices=["final-cut", "premiere", "both"])
     s.add_argument("--shape", choices=["wedding", "corporate"], help="default: from the storyboard's shoot type"); s.add_argument("--name"); s.add_argument("--out")
     s.add_argument("--intro-seconds", type=float, help="how long the intro runs (default: the storyboard's beats before track 2)"); s.add_argument("--intro-from", type=float, default=0.0, help="where in track 1 the intro starts, in seconds")
+    s.add_argument("--length", help="film length wanted, e.g. 9:00 (default: the storyboard's project.length); track 2 is repeated in its body to reach it")
     s.add_argument("--no-music", action="store_true", help="do not look for music in the project folder: time the guide by the storyboard alone"); s.set_defaults(f=cmd_markers)
     s = sub.add_parser("selftest"); s.add_argument("out"); s.set_defaults(f=cmd_selftest)
     a = ap.parse_args()

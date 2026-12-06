@@ -304,6 +304,78 @@ def make_bed(intro: str, main: str, want_s: float, out_dir: str | Path, start_s:
     return {"bed": str(bed), "intro_cut": str(cut), "intro_from": round(start_s, 3), "intro_to": round(end, 3), "intro_len": round(length, 3), "tail": round(tail, 3), "note": note}
 
 
+def parse_length(x) -> float | None:
+    """'9:00', '9m', 540 or '540' -> seconds. None when empty or unreadable."""
+    if x is None or x == "":
+        return None
+    if isinstance(x, (int, float)):
+        return (float(x) * 60 if x <= 30 else float(x)) if x > 0 else None
+    t = str(x).strip().lower()
+    try:
+        if ":" in t:
+            parts = [float(v) for v in t.split(":")]
+            return sum(v * 60 ** k for k, v in enumerate(reversed(parts))) or None
+        if t.endswith(("m", "min", "mins", "minutes")):
+            return float(t.rstrip("minutes ").strip()) * 60
+        v = float(t.rstrip("s "))
+        return (v * 60 if v <= 30 else v) or None   # 9 means nine minutes, 540 means seconds
+    except ValueError:
+        return None
+
+
+def film_length(storyboard: dict | None) -> float | None:
+    """The film length the storyboard asks for (project.length), in seconds."""
+    return parse_length(((storyboard or {}).get("project") or {}).get("length"))
+
+
+def extend_track(main: str, extra_s: float, out_dir: str | Path) -> dict:
+    """Make track 2 longer by extra_s without changing how it starts or ends: one stretch of whole bars from the song's
+    body, before its climb, is repeated in place. Writes <out_dir>/work/track2-long.wav (48 kHz stereo).
+    The seams sit on downbeats with a 40 ms crossfade. The original file is never changed."""
+    import soundfile as sf
+    from music import analyse
+    out = Path(out_dir)
+    (out / "work").mkdir(parents=True, exist_ok=True)
+    a = analyse(main, "main")
+    dur, bars = a["duration"], list(a["bars"])
+    e = np.asarray(a["energy_10hz"], dtype=float)
+    lv = lambda t0, t1: float(e[int(max(0, t0) * 10):max(int(max(0, t0) * 10) + 1, int(t1 * 10))].mean()) if len(e) else 0.0
+    peak = _best_window(a["energy_10hz"], dur * 0.45, dur - 8.0)
+    z1 = (peak - CLIMB_S - 2.0) if peak is not None else dur * 0.6
+    zone = [(i, b) for i, b in enumerate(bars) if 6.0 <= b <= z1]
+    if len(zone) < 9:
+        zone = [(i, b) for i, b in enumerate(bars) if 3.0 <= b <= dur * 0.75]
+    best = None
+    for x, (i, A) in enumerate(zone):
+        for j, B in zone[x + 1:]:
+            L, nb = B - A, j - i
+            if L < 20.0 or nb % 4:
+                continue
+            k = max(1, int(round(extra_s / L)))
+            miss = abs(k * L - extra_s)
+            seam = abs(lv(B - 2.0, B) - lv(A, A + 2.0))             # the jump in level across the repeat
+            score = miss + 40.0 * seam + 5.0 * k + (0.0 if nb % 8 == 0 else 4.0)
+            if best is None or score < best[0]:
+                best = (score, A, B, k, nb)
+    if best is None:
+        return {"path": main, "added": 0.0, "note": "Track 2 has no stretch of whole bars long enough to repeat, so it was not made longer."}
+    _, A, B, k, nb = best
+    wav = out / "work" / "track2-48k.wav"
+    sh(["ffmpeg", "-y", "-v", "error", "-i", main, "-af", "aresample=48000", "-ac", "2", "-c:a", "pcm_s16le", str(wav)])
+    y, sr = sf.read(str(wav), dtype="float32", always_2d=True)
+    iA, iB, n = int(round(A * sr)), int(round(B * sr)), int(0.04 * sr)
+    fade = np.linspace(0.0, 1.0, n, dtype="float32")[:, None]
+    parts = [y[:iB - n]]
+    for r in range(k):
+        parts.append(y[iB - n:iB] * np.cos(fade * np.pi / 2) + y[iA - n:iA] * np.sin(fade * np.pi / 2))   # into the repeat
+        parts.append(y[iA:iB - n] if r < k - 1 else y[iA:])
+    long = out / "work" / "track2-long.wav"
+    sf.write(str(long), np.concatenate(parts), sr, subtype="PCM_16")
+    return {"path": str(long), "added": round(k * (B - A), 3), "loop_from": round(A, 3), "loop_to": round(B, 3), "repeats": k, "bars": nb,
+            "seams": [round(B + r * (B - A), 3) for r in range(k)],
+            "note": f"Track 2 is made longer by repeating {_mmss(A)} to {_mmss(B)} of the song ({nb} bars, {B - A:.0f} s) {k} more time{'s' if k > 1 else ''}. Listen to each repeat point; they are marked."}
+
+
 # ---------- music -> shape ----------
 def _best_window(energy: list[float], lo_s: float, hi_s: float, win_s: float = 30.0) -> float | None:
     """Start (s) of the loudest win_s window that fits inside [lo_s, hi_s]. energy is 10 Hz."""
@@ -428,7 +500,14 @@ def build_plan(music: dict, storyboard: dict | None = None, name: str = "SDE Gui
 
     # the stretch between the hook and the climb
     span = climb - drop_end
+    assigned = assign_beats(storyboard, shape)
     split = S["mid"] if span >= 90 else [("LETTER", 1.0), ("VOW", 1.0)]
+    mid_codes = {c for c, _ in S["mid"]}
+    planned = [b for c in mid_codes for _, b in assigned.get(c, []) if b.get("kind") in ("aroll", "broll") and _beat_weight(b) != DEFAULT_BEAT_S.get(b.get("kind")) and b.get("dur")]
+    if span >= 90 and planned:
+        # the storyboard gives its speech beats a length: the sections take the room their beats ask for
+        asked = {c: sum(_beat_weight(b) for _, b in assigned.get(c, []) if not (b.get("kind") == "card" and b.get("tpl") == "lower")) for c in mid_codes}
+        split = [(c, max(asked[c], 0.4 * w)) for c, w in S["mid"]]
     if span < 90:
         notes.append(f"The stretch between the peaks is short, so it is only \"{sections['LETTER'][0]}\" and \"{sections['VOW'][0]}\".")
     total_w = sum(w for _, w in split)
@@ -462,7 +541,6 @@ def build_plan(music: dict, storyboard: dict | None = None, name: str = "SDE Gui
               ("HOLD", hold, title), ("TITLE", title, logo), ("LOGO", logo, T)]
     spans = [(c, a, b) for c, a, b in spans if b - a > 0.3]
 
-    assigned = assign_beats(storyboard, shape)
     labels, lines = _labels(spans, assigned, sections, bars, fr)
     marks: list[dict] = []
 
@@ -489,7 +567,7 @@ def build_plan(music: dict, storyboard: dict | None = None, name: str = "SDE Gui
         cuts("DROP", p1_end, drop_end, (drop_end - p1_end) / 3.0, "slow shot")
     if "BUILD2" in at:
         cuts("BUILD2", *at["BUILD2"], C["BUILD2"], "cut")
-    if "VOW" in at:
+    if "VOW" in at and at["VOW"][1] - at["VOW"][0] <= 90.0:   # longer than that it is several speakers: their beat labels mark it
         cuts("VOW", *at["VOW"], C["VOW"], "hold shot")
     n_p2 = cuts("PEAK2", p2, kiss, C["PEAK2"], "cut")
     n_p2 = int(round(n_p2 * 30.0 / max(kiss - p2, 1.0)))   # as shots per 30 s
@@ -717,9 +795,11 @@ def write_fcpxml(plan: dict, clips: dict[str, Clip], out: str | Path, event: str
 
 
 def run(main: str | None, intro: str | None, storyboard: str | None, out_dir: str, app: str = "final-cut", name: str | None = None, shape: str | None = None,
-        intro_s: float | None = None, intro_from: float = 0.0) -> dict:
+        intro_s: float | None = None, intro_from: float = 0.0, length=None) -> dict:
     """Build the guide and write the files. app: final-cut | premiere | both. Without main (track 2) the storyboard alone times it.
-    With both tracks the intro is cut to the storyboard's intro length (or intro_s) and the two are joined into one music file."""
+    With both tracks the intro is cut to the storyboard's intro length (or intro_s) and the two are joined into one music file.
+    length: the film length wanted ('9:00' or seconds; default the storyboard's project.length). When the two songs are
+    shorter than that, a stretch of track 2's body is repeated to make up the difference."""
     out = Path(out_dir)
     sb = load_storyboard(storyboard) if storyboard else None
     sb_proj = (sb or {}).get("project", {})
@@ -730,12 +810,19 @@ def run(main: str | None, intro: str | None, storyboard: str | None, out_dir: st
     clips: dict[str, Clip] = {}
     if main:
         from music import analyse_tracks
-        bed = None
+        bed, ext, src_main = None, None, main
+        want_len = parse_length(length) or film_length(sb)
+        if want_len:
+            from music import analyse
+            have = (float(intro_s) if intro_s else intro_length(sb, shape) if intro else 0.0) + analyse(main, "main")["duration"]
+            if want_len - have > 8.0:
+                ext = extend_track(main, want_len - have, out)
+                main = ext["path"]
         if intro:
             bed = make_bed(intro, main, float(intro_s) if intro_s else intro_length(sb, shape), out, float(intro_from or 0.0))
             plan = build_plan(analyse_tracks(bed["intro_cut"], main), sb, title, shape)
             # one music file carries the whole film, so one primary clip holds every marker
-            sources = [{**t, "path": p} for t, p in zip(plan["tracks"], (intro, main))]
+            sources = [{**t, "path": p} for t, p in zip(plan["tracks"], (intro, src_main))]
             plan["music_sources"] = sources
             plan["music_join"] = bed
             plan["tracks"] = [{"path": bed["bed"], "at": 0.0, "dur": plan["total_s"], "name": "SDE Music (track 1 + track 2)", "tempo_bpm": sources[-1]["tempo_bpm"], "storyboard": ""}]
@@ -745,7 +832,22 @@ def run(main: str | None, intro: str | None, storyboard: str | None, out_dir: st
                 plan["notes"].append(f"The intro is {bed['intro_len']:.0f}s, not the {intro_length(sb, shape):.0f}s the storyboard plans: that is where track 1 has a clean downbeat to end on.")
         else:
             plan = build_plan(analyse_tracks(None, main), sb, title, shape)
-            plan["music_sources"] = list(plan["tracks"])
+            plan["music_sources"] = [{**t, "path": src_main} for t in plan["tracks"]]
+            if ext and ext.get("added"):
+                plan["tracks"][0]["name"] = "SDE Music (track 2, extended)"
+        if ext:
+            plan["notes"].append(ext["note"])
+            if ext.get("added"):
+                plan["music_extend"] = ext
+                t2 = plan["music_join"]["intro_len"] if plan.get("music_join") else 0.0
+                fr = lambda t: frames(t) / float(SEQ_FPS)
+                for i, sm in enumerate(ext["seams"], start=1):
+                    t = round(fr(t2 + sm), 3)
+                    plan["markers"].append({"code": "MUSIC", "kind": "point", "t": t, "dur": 0.0, "name": f"MUSIC REPEAT {i}", "tc": tc(t), "color": "white", "fcp": "todo", "storyboard": [],
+                                            "note": "Track 2 jumps back here to make the film longer. Listen across this point; if the join is heard, cover it with a speech line or a 1 s crossfade."})
+                plan["markers"].sort(key=lambda m: m["t"])
+        if want_len and abs(plan["total_s"] - want_len) > 45:
+            plan["notes"].append(f"The film comes out at {_mmss(plan['total_s'])}, not the {_mmss(want_len)} asked for: that is the closest the music allows on whole bars.")
         for t in plan["tracks"]:
             p = Path(t["path"])
             c = probe_clip(p, p.parent)
@@ -784,8 +886,9 @@ if __name__ == "__main__":
     ap.add_argument("--name")
     ap.add_argument("--intro-seconds", type=float, help="how long the intro runs (default: the storyboard's beats before track 2)")
     ap.add_argument("--intro-from", type=float, default=0.0, help="where in track 1 the intro starts, in seconds (default 0: the song's own opening)")
+    ap.add_argument("--length", help="film length wanted, e.g. 9:00 (default: the storyboard's). Track 2 is repeated in its body to reach it.")
     a = ap.parse_args()
-    p = run(a.main, a.intro, a.storyboard, a.out, a.app, a.name, a.shape, a.intro_seconds, a.intro_from)
+    p = run(a.main, a.intro, a.storyboard, a.out, a.app, a.name, a.shape, a.intro_seconds, a.intro_from, a.length)
     log(f"{p['name']}: {_mmss(p['total_s'])}, {p['stats']['sections']} sections, {p['stats']['beat_labels']} beat labels, {p['stats']['cut_marks']} cut marks")
     for n in p["notes"]:
         log(" ", n)
