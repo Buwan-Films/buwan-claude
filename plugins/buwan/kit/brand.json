@@ -1,0 +1,34 @@
+{
+ "v": 1,
+ "studio": "Buwan Films and Photography",
+ "handle": "@buwanfilmsph",
+ "palette": {
+  "gold": "#C9A24B",
+  "champagne": "#E6CE8C",
+  "crimson": "#58151F",
+  "ink": "#0D0C0A",
+  "ivory": "#F2EBDD",
+  "stone": "#8F897B"
+ },
+ "palette_rules": [
+  "Gold on ink. Gold is the voice, never a background flood.",
+  "Crimson is for deep gradients and award beats only.",
+  "Grain on every plate."
+ ],
+ "fonts": {
+  "display": {"family": "Cormorant Garamond", "use": "names and headings", "files": ["CormorantGaramond-Regular.ttf", "CormorantGaramond-Medium.ttf", "CormorantGaramond-SemiBold.ttf", "CormorantGaramond-Italic.ttf", "CormorantGaramond-MediumItalic.ttf", "CormorantGaramond-SemiBoldItalic.ttf"]},
+  "label": {"family": "Cinzel", "use": "letterspaced labels, dates, roles", "files": ["Cinzel-Regular.ttf", "Cinzel-Medium.ttf", "Cinzel-SemiBold.ttf"]},
+  "accent": {"family": "Italiana", "use": "accent script; weddings and prenups only, one word at a time", "files": ["Italiana-Regular.ttf"]}
+ },
+ "by_shoot_type": {
+  "wedding": {"accent_script": true, "register": "romance"},
+  "prenup": {"accent_script": true, "register": "romance"},
+  "corporate": {"accent_script": false, "register": "clean; no Italiana, no romance wording"},
+  "commercial": {"accent_script": false, "register": "the client's brand guide comes first for supers, prices and the offer; kit containers and transitions underneath"}
+ },
+ "logo": {"mark": "crescent", "files": ["buwan-line-crescent.svg", "buwan-crescent-watermark.svg"]},
+ "looks": {"warm": "Buwan_Warm.cube", "cool": "Buwan_Cool.cube", "bw": "Buwan_BW.cube", "rule": "B&W for the most intimate beats only"},
+ "audio": {"dialogue_lufs": -17, "peak_dbfs": -6, "music_bed_db": -20},
+ "timeline": {"fps": "23.976 NDF", "record_tc_start": "01:00:00:00", "frame": "2:1 or 2.39:1 widescreen"},
+ "source": "house-rules skill (Brand) and the Buwan Video Kit page (reference/video-kit.html). Change them together."
+}

@@ -32,6 +32,10 @@ The rules live in this repository. The claude.ai artifacts are the visual versio
 | Fonts and logo | `plugins/buwan/kit/fonts`, `plugins/buwan/kit/logo` (fonts are SIL OFL — keep the OFL-*.txt files) |
 | Kit graphics | Edit the Video Kit artifact, then save its page as `plugins/buwan/reference/video-kit.html` (and any images into `reference/assets/`). The renderer reads that file, so every editor's graphics update after `/buwan:setup-kit` |
 | Assemble engine (cull thresholds, cut-rate targets, b-roll-by-beat table, music levels) | `plugins/buwan/assemble/` — `cull.py` (MIN_SEC, thresholds), `timeline.py` (BEAT_BROLL, targets, defaults in `build_plan`), `fcpxml.py` (writer). Run `assemble.js selftest <folder>` after any change; it must print SELFTEST PASS |
+| SDE guide markers (section lengths, cut rates, marker names and notes, colours) | `plugins/buwan/assemble/markers.py` — `MID_SPLIT` (proportions between the peaks), `SECTIONS` (name, note, colour), the targets in `build_plan`. Keep it in step with house-rules → "The SDE shape". `assemble.js selftest` covers it |
+| Buwan MCP server (the tools Claude sees) | `plugins/buwan/mcp/server.py`; started by `scripts/launch-buwan-mcp.js`; declared in `plugins/buwan/.claude-plugin/plugin.json` → `mcpServers`. The tool docstrings are what Claude reads: change them with care |
+| Brand kit data for the server | `plugins/buwan/kit/brand.json` — change together with house-rules → Brand and the Video Kit page |
+| Shared Edit Log (Notion) | `plugins/buwan/kit/studio.json` (database id, step and status names: must match the Notion database's options). The token is NOT in the repo: each editor pastes it into the plugin setting "Notion token". To rotate it: Notion → Settings → Connections → the Buwan integration → new secret, then tell the editors |
 | Premiere bridge version | `plugins/buwan-premiere/scripts/launch-premiere-mcp.js` (and reinstall the panel at the same version on every Premiere machine) |
 
 ## Releasing a change
