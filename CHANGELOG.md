@@ -1,5 +1,10 @@
 # Changelog
 
+## buwan 1.22.1 — 2026-12-17  (/plugin marketplace update buwan-films, /reload-plugins)
+**Fix: vertical (9:16) kit graphics rendered cropped.**
+- Every kit 05 Social component (05.01–05.08: hook screen, chapter card, location tag, BTS label, tip card, countdown teaser, kind words card, CTA end screen) was laid out at 1920×1080 inside the 1080×1920 frame: cut off on the right, empty below the middle. They now render full height. Horizontal components are unchanged.
+- Re-render any 05 Social clip made with an earlier version.
+
 ## buwan 1.22.0 — 2026-12-07  (/plugin marketplace update buwan-films, restart Claude Code)
 
 Films longer than their two songs (corporate films with many speakers).

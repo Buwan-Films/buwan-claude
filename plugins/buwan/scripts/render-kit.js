@@ -137,7 +137,8 @@ async function renderOne(page, code, opts) {
         ${extraCss || ""}`;
       document.head.appendChild(st);
       const stage = document.createElement("div");
-      stage.className = "frame stage";
+      // Vertical components need the kit's .frame.v rules (1080x1920 canvas), or they lay out at 1920x1080 and crop.
+      stage.className = H > W ? "frame v stage" : "frame stage";
       stage.appendChild(canvas);
       document.body.appendChild(stage);
 
